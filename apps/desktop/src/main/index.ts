@@ -20,6 +20,7 @@ import {
   type PrintableDocument,
 } from '@pharmacy/shared';
 import { DbClient } from './db-client';
+import { freshStartOnce } from './fresh-start';
 import { PrintManager, printQueueFile } from './print/manager';
 import { receiptHtml, testReceiptData, type ReceiptData } from './print/receipt-html';
 import { documentHtml, documentTitle } from './print/document-html';
@@ -223,6 +224,17 @@ app.whenReady().then(() => {
   // Both entries are built under out/main/, so this is a sibling directory —
   // not '../db-process', which would resolve outside out/main entirely.
   const dbProcessPath = path.join(__dirname, 'db-process/index.js');
+  // 1.1.1 starts with empty pharmacy data, once per machine; the old data is
+  // moved aside, never deleted. Packaged builds only — a developer's dev
+  // database is left alone.
+  if (app.isPackaged) {
+    try {
+      const movedTo = freshStartOnce(app.getPath('userData'));
+      if (movedTo) logLine(`fresh start: previous data moved to ${movedTo}`);
+    } catch (err) {
+      logLine(`fresh start failed, keeping existing data: ${String(err)}`);
+    }
+  }
   const databasePath = path.join(app.getPath('userData'), 'pharmacy.db');
   // Dev: out/main/ -> project root is two levels up.
   // Packaged: migrations ship as an extraResource, outside the asar.
