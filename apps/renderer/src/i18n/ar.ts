@@ -5,7 +5,20 @@
  * (CLAUDE.md § Language). Keys are English so the code stays readable.
  */
 
+import { employee } from './sections/employee';
+import { salesUx } from './sections/salesUx';
+import { receive } from './sections/receive';
+import { orders } from './sections/orders';
+import { display } from './sections/display';
+
 export const ar = {
+  // Per-area string files, so parallel work on different screens never edits one file.
+  employee,
+  salesUx,
+  receive,
+  orders,
+  display,
+
   app: {
     title: 'نظام إدارة الصيدلية',
   },
@@ -47,6 +60,7 @@ export const ar = {
     salesReports: 'تقرير المبيعات',
     purchases: 'المشتريات',
     purchaseInvoices: 'فواتير الشراء',
+    supplierOrders: 'طلبيات الموردين',
     suppliersList: 'الموردون',
     purchaseReturnByInvoice: 'مرتجع شراء بفاتورة',
     purchaseReturnGeneral: 'مرتجع شراء بدون فاتورة',
@@ -1272,6 +1286,13 @@ export const ar = {
       'purchases.create': 'إنشاء فاتورة شراء',
       'purchases.confirm': 'تأكيد فاتورة شراء',
       'purchases.void': 'إلغاء مسودة شراء',
+      'supplierOrders.create': 'إنشاء طلبية مورد',
+      'supplierOrders.update': 'تعديل طلبية مورد',
+      'supplierOrders.markSent': 'إرسال طلبية مورد',
+      'supplierOrders.cancel': 'إلغاء طلبية مورد',
+      'supplierOrders.markReceived': 'استلام طلبية مورد',
+      'ownerLock.setPin': 'تغيير كلمة سر المدير',
+      'ownerLock.setEmployeeMode': 'تشغيل/إيقاف وضع الموظف',
       'purchaseReturns.create': 'مرتجع شراء',
       'sales.create': 'إنشاء فاتورة بيع',
       'sales.checkout': 'فاتورة بيع',
@@ -1579,6 +1600,18 @@ export const ar = {
 
   errors: {
     generic: 'حدث خطأ غير متوقع. حاول مرة أخرى، وإذا تكرر أبلغ الدعم الفني.',
+    // Codes from the per-area sections, so every screen shows them in Arabic.
+    'supplierOrder.notFound': orders.errors['supplierOrder.notFound'],
+    'supplierOrder.notDraft': orders.errors['supplierOrder.notDraft'],
+    'supplierOrder.closed': orders.errors['supplierOrder.closed'],
+    'supplierOrder.duplicateItem': orders.errors['supplierOrder.duplicateItem'],
+    'supplierOrder.unitInvalid': orders.errors['supplierOrder.unitInvalid'],
+    'supplierOrder.invoiceTaken': orders.errors['supplierOrder.invoiceTaken'],
+    'supplierOrder.empty': orders.errors['supplierOrder.empty'],
+    'ownerPin.wrong': employee.pinWrong,
+    'ownerPin.format': employee.pinFormatError,
+    'ownerPin.notSet': employee.pinStatusNone,
+
     validation: 'بعض البيانات غير صحيحة أو ناقصة. راجع الحقول وحاول مرة أخرى.',
     immutable: 'لا يمكن تعديل أو حذف حركة مسجّلة. التصحيح يكون بقيد عكسي (مرتجع أو تسوية).',
     internal: 'حدث خطأ داخلي. أُعيدت المحاولة تلقائياً — إذا تكرر أعد تشغيل البرنامج.',

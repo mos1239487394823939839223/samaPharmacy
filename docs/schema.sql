@@ -712,3 +712,39 @@ CREATE INDEX ix_shortages_status ON shortages(status, created_at);
 
 CREATE TRIGGER trg_shortages_no_delete BEFORE DELETE ON shortages
 BEGIN SELECT RAISE(ABORT, 'immutable: shortages are closed, not deleted'); END;
+
+-- طلبيات الموردين (migration 0015): what is asked of one supplier; received
+-- into a purchase invoice. Never deleted; lines are editable only in draft.
+CREATE TABLE supplier_orders (
+  id                  INTEGER PRIMARY KEY,
+  serial              INTEGER NOT NULL UNIQUE,          -- sequence 'supplier_order'
+  supplier_id         INTEGER NOT NULL REFERENCES suppliers(id),
+  status              TEXT NOT NULL DEFAULT 'draft'
+                      CHECK (status IN ('draft', 'sent', 'received', 'cancelled')),
+  notes               TEXT,
+  created_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  sent_at             TEXT,
+  received_at         TEXT,
+  cancelled_at        TEXT,
+  purchase_invoice_id INTEGER REFERENCES purchase_invoices(id)
+);
+CREATE INDEX ix_supplier_orders_status ON supplier_orders(status, created_at);
+CREATE INDEX ix_supplier_orders_supplier ON supplier_orders(supplier_id, created_at);
+CREATE UNIQUE INDEX ux_supplier_orders_invoice ON supplier_orders(purchase_invoice_id)
+  WHERE purchase_invoice_id IS NOT NULL;
+
+CREATE TABLE supplier_order_lines (
+  id           INTEGER PRIMARY KEY,
+  order_id     INTEGER NOT NULL REFERENCES supplier_orders(id),
+  line_no      INTEGER NOT NULL,
+  item_id      INTEGER NOT NULL REFERENCES items(id),
+  unit_id      INTEGER NOT NULL REFERENCES item_units(id),
+  qty_in_unit  INTEGER NOT NULL CHECK (qty_in_unit > 0),   -- count of that unit
+  shortage_id  INTEGER REFERENCES shortages(id),            -- the النواقص row it answers
+  UNIQUE (order_id, item_id)
+);
+CREATE INDEX ix_supplier_order_lines_item ON supplier_order_lines(item_id);
+-- sequences gains ('supplier_order', 1).
+-- Triggers: orders never deleted; received/cancelled orders final; lines
+-- inserted/updated/deleted only while the order is a draft.

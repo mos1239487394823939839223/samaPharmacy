@@ -45,6 +45,7 @@ export type ScreenId =
   | 'sales.returnGeneral'
   | 'sales.reports'
   | 'purchases.invoices'
+  | 'purchases.orders'
   | 'purchases.returnByInvoice'
   | 'purchases.returnGeneral'
   | 'suppliers.list'
@@ -173,6 +174,7 @@ export const DRAWER_TREE: DrawerNode[] = [
     tone: 'purchases',
     icon: <TruckIcon className="icon--sm" />,
     children: [
+      { label: ar.drawer.supplierOrders, screen: 'purchases.orders', icon: <ClipboardIcon className="icon--sm" /> },
       { label: ar.drawer.purchaseInvoices, screen: 'purchases.invoices', icon: <FileTextIcon className="icon--sm" /> },
       { label: ar.drawer.suppliersList, screen: 'suppliers.list', icon: <TruckIcon className="icon--sm" /> },
       { label: ar.drawer.purchaseReturnByInvoice, screen: 'purchases.returnByInvoice', icon: <RedoIcon className="icon--sm" /> },
@@ -222,6 +224,7 @@ export const SCREEN_LABELS: Record<ScreenId, string> = {
   'sales.returnGeneral': ar.drawer.salesReturnGeneral,
   'sales.reports': ar.drawer.salesReports,
   'purchases.invoices': ar.drawer.purchaseInvoices,
+  'purchases.orders': ar.drawer.supplierOrders,
   'purchases.returnByInvoice': ar.drawer.purchaseReturnByInvoice,
   'purchases.returnGeneral': ar.drawer.purchaseReturnGeneral,
   'suppliers.list': ar.drawer.suppliersList,

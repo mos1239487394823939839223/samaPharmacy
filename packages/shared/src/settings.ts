@@ -110,3 +110,12 @@ export interface BackupStatus {
   secondaryBackups: BackupFile[];
   lastError: string | null;
 }
+
+/** Owner PIN (4–8 digits). Sent only to be hashed or checked in the db process. */
+export const ownerPinSchema = z.string().regex(/^\d{4,8}$/);
+
+/** Whether an owner PIN exists and whether employee mode is on. The hash never leaves the db process. */
+export interface OwnerLockStatus {
+  pinSet: boolean;
+  employeeMode: boolean;
+}

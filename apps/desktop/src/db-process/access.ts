@@ -13,6 +13,9 @@ import type { DbRequest } from '@pharmacy/shared';
 /** The single operator every write is recorded under (migration 0002). */
 export const OPERATOR_ID = 1;
 
+/** Payload keys holding an owner PIN — stripped before anything is audited. */
+const PIN_KEYS = ['pin', 'newPin', 'currentPin'];
+
 /** Requests that change nothing — never audited. */
 const READ_SUFFIXES = [
   '.list', '.get', '.getBySerial', '.search', '.balance', '.ledger', '.count', '.findByBarcode',
@@ -21,10 +24,11 @@ const READ_SUFFIXES = [
   '.salesSummary', '.receivablesSummary', '.status', '.held', '.receipt',
   '.prescription', '.alternatives', '.unitPriceIssues', '.register', '.reconciliation', '.moves',
   '.preview', '.export', '.activeItems', '.valuation', '.companies', '.exclusions', '.unclaimed', '.claims', '.claimLines', '.receivables',
+  '.suggestions',
 ];
 
 export function isMutation(kind: string): boolean {
-  if (kind === 'ping') return false;
+  if (kind === 'ping' || kind === 'ownerLock.verify') return false;
   return !READ_SUFFIXES.some((s) => kind.endsWith(s));
 }
 
@@ -32,6 +36,8 @@ export function isMutation(kind: string): boolean {
 export function auditRequest(db: Db, req: DbRequest, result: unknown, before?: unknown): void {
   if (!isMutation(req.kind)) return;
   const { kind, ...payload } = req as DbRequest & Record<string, unknown>;
+  // Owner PIN requests: record that it happened, never the PIN itself.
+  for (const key of PIN_KEYS) delete (payload as Record<string, unknown>)[key];
   const entityId =
     typeof result === 'number' ? result : typeof (payload as { id?: unknown }).id === 'number' ? (payload as { id: number }).id : null;
   recordAudit(db, {

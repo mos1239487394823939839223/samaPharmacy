@@ -11,6 +11,13 @@ import type { Valuation } from './valuation';
 import type { OpeningStockInput } from './stock';
 import type { ShortageInput, ShortageRow, ShortageStatus, ShortageUpdate } from './shortages';
 import type {
+  SupplierOrderDetail,
+  SupplierOrderInput,
+  SupplierOrderRow,
+  SupplierOrderScope,
+  SupplierOrderSuggestion,
+} from './supplier-orders';
+import type {
   ItemInput,
   ItemListRow,
   ItemDetail,
@@ -58,7 +65,7 @@ import type {
   PurchaseReturnLineRow,
   ReturnablePurchaseLine,
 } from './purchase-returns';
-import type { PharmacySettings, PharmacySettingsInput, BackupStatus, PrinterStatus } from './settings';
+import type { PharmacySettings, PharmacySettingsInput, BackupStatus, PrinterStatus, OwnerLockStatus } from './settings';
 import type { AppErrorParams } from './errors';
 import type { AuditRow } from './auth';
 import type {
@@ -168,6 +175,11 @@ export type DbRequest =
   | { kind: 'sales.trend'; from: string; to: string }
   | { kind: 'settings.get' }
   | { kind: 'settings.update'; input: PharmacySettingsInput }
+  // --- owner PIN / employee mode (the PIN is hashed and checked in the db process) ---
+  | { kind: 'ownerLock.status' }
+  | { kind: 'ownerLock.setPin'; newPin: string; currentPin?: string }
+  | { kind: 'ownerLock.verify'; pin: string }
+  | { kind: 'ownerLock.setEmployeeMode'; enabled: boolean; pin: string }
   | { kind: 'backup.status' }
   | { kind: 'backup.run' }
   /** Main process: folder picker for the second backup destination. */
@@ -199,6 +211,15 @@ export type DbRequest =
   | { kind: 'shortages.add'; input: ShortageInput }
   | { kind: 'shortages.update'; id: number; input: ShortageUpdate }
   | { kind: 'shortages.setStatus'; id: number; status: ShortageStatus }
+  // --- طلبيات الموردين ---
+  | { kind: 'supplierOrders.suggestions' }
+  | { kind: 'supplierOrders.list'; scope?: SupplierOrderScope }
+  | { kind: 'supplierOrders.get'; id: number }
+  | { kind: 'supplierOrders.create'; input: SupplierOrderInput }
+  | { kind: 'supplierOrders.update'; id: number; input: SupplierOrderInput }
+  | { kind: 'supplierOrders.markSent'; id: number }
+  | { kind: 'supplierOrders.cancel'; id: number }
+  | { kind: 'supplierOrders.markReceived'; id: number; purchaseInvoiceId: number }
   // --- printing & files (main process) ---
   | { kind: 'print.receipt'; invoiceId: number; reprint?: boolean }
   | { kind: 'print.test' }
@@ -310,6 +331,22 @@ export interface RendererApi {
     add(input: ShortageInput): Promise<number>;
     update(id: number, input: ShortageUpdate): Promise<void>;
     setStatus(id: number, status: ShortageStatus): Promise<void>;
+  };
+  supplierOrders: {
+    /** Open shortages + low-stock items not already on a draft/sent order. */
+    suggestions(): Promise<SupplierOrderSuggestion[]>;
+    list(scope?: SupplierOrderScope): Promise<SupplierOrderRow[]>;
+    get(id: number): Promise<SupplierOrderDetail | null>;
+    /** New draft order; returns its id. */
+    create(input: SupplierOrderInput): Promise<number>;
+    /** Replace a draft's supplier, notes and lines. */
+    update(id: number, input: SupplierOrderInput): Promise<void>;
+    /** Printed / copied to WhatsApp. Linked shortages → ordered. */
+    markSent(id: number): Promise<void>;
+    /** Linked shortages that were ordered go back to open. */
+    cancel(id: number): Promise<void>;
+    /** The goods arrived as purchase invoice `purchaseInvoiceId`. Linked shortages → resolved. */
+    markReceived(orderId: number, purchaseInvoiceId: number): Promise<void>;
   };
   import: {
     /** Opens the OS file dialog. Returns null if the user cancels. */
@@ -431,6 +468,14 @@ export interface RendererApi {
   settings: {
     get(): Promise<PharmacySettings>;
     update(input: PharmacySettingsInput): Promise<PharmacySettings>;
+  };
+  ownerLock: {
+    status(): Promise<OwnerLockStatus>;
+    /** Set the owner PIN, or change it (needs the current PIN once one exists). */
+    setPin(newPin: string, currentPin?: string): Promise<OwnerLockStatus>;
+    verify(pin: string): Promise<boolean>;
+    /** Employee mode needs a PIN to exist; turning it on or off needs that PIN. */
+    setEmployeeMode(enabled: boolean, pin: string): Promise<OwnerLockStatus>;
   };
   backup: {
     status(): Promise<BackupStatus>;

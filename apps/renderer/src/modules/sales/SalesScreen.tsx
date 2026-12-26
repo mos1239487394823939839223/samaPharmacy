@@ -8,8 +8,10 @@
  * (sales.checkout) — create and confirm in a single transaction — so a failed
  * sale leaves nothing behind.
  *
- * Keyboard only (rule 12): F2 search, F4 cash/credit, F12 pay, Esc clears the
- * search. Shortcuts read event.code (rule 4).
+ * Keyboard only (rule 12): F2 search, F3 alternatives, F4 cash/credit,
+ * F6 per-line discount, F8 hold, F12 pay, Ctrl+P reprint, Esc clears the
+ * search. Each key is shown as a badge on its control. Shortcuts read
+ * event.code (rule 4).
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -39,6 +41,7 @@ import { useItemUpdated } from '../../lib/itemEvents';
 import { ShortageButton, useShortageItems } from '../../components/ShortageDialog';
 import { QuickItemDialog } from '../../components/QuickItemDialog';
 import { SearchInput } from '../../components/SearchInput';
+import '../../styles/sales.css';
 
 interface UnitOption {
   id: number;
@@ -102,6 +105,15 @@ function lineBase(line: CartLine): number | null {
 
 let keySeq = 1;
 
+/** The key that does this, shown on the control itself (F-keys are read from event.code). */
+function KeyBadge({ k }: { k: string }) {
+  return (
+    <kbd className="sales__key" dir="ltr">
+      {k}
+    </kbd>
+  );
+}
+
 export function SalesScreen() {
   const [warehouseId, setWarehouseId] = useState<number | null>(null);
   const [warehouseName, setWarehouseName] = useState('');
@@ -131,7 +143,19 @@ export function SalesScreen() {
   /** Set when the prescription dialog was opened by a checkout — the sale continues once it is filled. */
   const continueAfterRx = useRef(false);
 
+  /** The query `results` belong to — Enter trusts results only for the text on screen. */
+  const [resultsFor, setResultsFor] = useState('');
+  /** Per-line discount column: hidden by default (F6), shown anyway when a line has one. */
+  const [showDiscount, setShowDiscount] = useState(false);
+  /** Big «تم البيع» confirmation, cleared after a few seconds. */
+  const [done, setDone] = useState<{ serial: number; change: number | null; customer: string | null } | null>(null);
+
   const searchRef = useRef<HTMLInputElement>(null);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const searchSeq = useRef(0);
+  /** An Enter-pick is resolving — a second Enter must not add the item twice. */
+  const picking = useRef(false);
   const debounce = useRef<ReturnType<typeof setTimeout>>();
   const customerDebounce = useRef<ReturnType<typeof setTimeout>>();
 
@@ -223,8 +247,10 @@ export function SalesScreen() {
    */
   async function addItemToCart(item: ItemListRow, opts: { focusQty?: boolean } = {}) {
     setError(null);
+    const typed = queryRef.current;
     const line = await buildLine(item);
     if (!line) return;
+    setDone(null); // the next customer has started
     let targetKey = line.key;
     setCart((prev) => {
       const existing = prev.find((l) => l.item.id === item.id && l.unitId === line.unitId);
@@ -234,11 +260,20 @@ export function SalesScreen() {
       }
       return [...prev, line];
     });
-    setQuery('');
-    setResults([]);
-    setActiveResult(0);
+    // Clear the search only if nothing new was typed while the line loaded —
+    // the next item's name must not be wiped. A search still in flight for the
+    // picked text must not reopen the list.
+    const untouched = queryRef.current === typed;
+    if (untouched) {
+      searchSeq.current++;
+      if (debounce.current) clearTimeout(debounce.current);
+      setQuery('');
+      setResults([]);
+      setResultsFor('');
+      setActiveResult(0);
+    }
     setAlternatives(null);
-    if (opts.focusQty) setFocusQtyKey(targetKey);
+    if (opts.focusQty && untouched) setFocusQtyKey(targetKey);
     else searchRef.current?.focus();
   }
 
@@ -256,6 +291,19 @@ export function SalesScreen() {
       setFocusQtyKey(null);
     }
   }, [focusQtyKey, cart]);
+  const [focusDiscountKey, setFocusDiscountKey] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusDiscountKey == null) return;
+    const el = document.querySelector<HTMLInputElement>(`[data-discount="${focusDiscountKey}"]`);
+    if (el) {
+      el.focus();
+      el.select();
+      setFocusDiscountKey(null);
+    }
+  }, [focusDiscountKey, cart, showDiscount]);
+  // A line that already carries a discount (typed, or from a resumed held
+  // invoice) keeps the column on screen — a hidden discount would surprise.
+  const discountVisible = showDiscount || cart.some((l) => l.discountEgp.trim() !== '');
 
   /** Enter in a line's quantity or discount: back to the search for the next item. */
   function lineEnter(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -279,25 +327,83 @@ export function SalesScreen() {
     }
   );
 
+  /**
+   * Run the item search now. Only the newest search may land: an older,
+   * slower response must never replace newer results or reopen the list
+   * after a pick (every keystroke and every pick bumps `searchSeq`).
+   */
+  function runSearch(q: string): Promise<{ rows: ItemListRow[]; current: boolean }> {
+    const seq = ++searchSeq.current;
+    return window.api!.items.search(q, 10).then((rows) => {
+      // A typed name: what is on the shelf first (Enter picks the top row).
+      // A typed code/barcode keeps the exact match on top.
+      const ordered = /^\d+$/.test(toAsciiDigits(q.trim()))
+        ? rows
+        : [...rows.filter((r) => (r.stockBase ?? 1) > 0), ...rows.filter((r) => (r.stockBase ?? 1) <= 0)];
+      const current = searchSeq.current === seq;
+      if (current) {
+        setResults(ordered);
+        setResultsFor(q);
+      }
+      return { rows: ordered, current };
+    });
+  }
+
   useEffect(() => {
+    if (debounce.current) clearTimeout(debounce.current);
+    searchSeq.current++; // whatever is in flight is for older text now
     if (!window.api || !query.trim()) {
       setResults([]);
+      setResultsFor('');
       return;
     }
-    if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => {
-      void window.api!.items.search(query, 10).then((rows) => {
-        // A typed name: what is on the shelf first (Enter picks the top row).
-        // A typed code/barcode keeps the exact match on top.
-        if (/^\d+$/.test(toAsciiDigits(query.trim()))) return setResults(rows);
-        const inStock = rows.filter((r) => (r.stockBase ?? 1) > 0);
-        setResults([...inStock, ...rows.filter((r) => (r.stockBase ?? 1) <= 0)]);
-      });
-    }, 120);
+    debounce.current = setTimeout(() => void runSearch(query).catch(() => undefined), 120);
     return () => {
       if (debounce.current) clearTimeout(debounce.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query]);
+
+  /**
+   * Enter in the search box. Results already on screen for this exact text:
+   * take the highlighted one. Otherwise (Enter came before the debounce or
+   * the reply) search right now and take the first hit — «صنف جديد» opens
+   * only when the search truly finds nothing.
+   */
+  async function searchEnter() {
+    if (picking.current) return;
+    const q = query;
+    if (!q.trim()) return;
+    if (resultsFor === q && results.length > 0) {
+      const pick = results[Math.min(activeResult, results.length - 1)]!;
+      picking.current = true;
+      try {
+        await addItemToCart(pick, { focusQty: true });
+      } finally {
+        picking.current = false;
+      }
+      return;
+    }
+    if (resultsFor === q) {
+      setQuickAdd({ name: q });
+      return;
+    }
+    if (debounce.current) clearTimeout(debounce.current);
+    if (!window.api) return;
+    picking.current = true;
+    try {
+      const { rows, current } = await runSearch(q);
+      // The text changed (or something was picked) while we waited: that
+      // newer input wins, this Enter is void.
+      if (!current || queryRef.current !== q) return;
+      if (rows[0]) await addItemToCart(rows[0], { focusQty: true });
+      else setQuickAdd({ name: q });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      picking.current = false;
+    }
+  }
 
   useEffect(() => {
     if (!window.api || !customerQuery.trim()) {
@@ -425,12 +531,17 @@ export function SalesScreen() {
     // Only the lines being paid for are cleared afterwards — an item scanned
     // while the save is in flight stays in the cart for the next customer.
     const submitted = new Set(cart.map((l) => l.key));
+    // For the confirmation: what the cashier hands back, as shown on screen.
+    const changeDue = invoiceType === 'cash' && tendered !== null ? tendered - patientPays : null;
+    const creditCustomer = invoiceType === 'credit' ? customer?.name ?? null : null;
     submitLock.current = true;
     setSaving(true);
     try {
       const invoiceId = await window.api.sales.checkout(invoiceInput());
       const invoice = await window.api.sales.get(invoiceId);
-      showToast(ar.sales.confirmed.replace('{serial}', String(invoice?.serial ?? invoiceId)));
+      // Large and obvious, but not a dialog: focus stays in the search so the
+      // next customer's first box can be scanned straight away.
+      setDone({ serial: invoice?.serial ?? invoiceId, change: changeDue, customer: creditCustomer });
       setLastInvoiceId(invoiceId);
       setCart((prev) => prev.filter((l) => !submitted.has(l.key)));
       setTendered(null);
@@ -544,6 +655,25 @@ export function SalesScreen() {
     setAlternatives({ item: target, rows: await window.api.items.alternatives(target.id, warehouseId) });
   }
 
+  // The confirmation stays long enough to read the change aloud, then goes.
+  useEffect(() => {
+    if (!done) return;
+    const t = setTimeout(() => setDone(null), 6000);
+    return () => clearTimeout(t);
+  }, [done]);
+
+  /** F6 — show the per-line discount and jump into the last line's; again to hide it. */
+  function toggleDiscount() {
+    if (showDiscount) {
+      setShowDiscount(false);
+      searchRef.current?.focus();
+      return;
+    }
+    setShowDiscount(true);
+    const last = cart[cart.length - 1];
+    if (last) setFocusDiscountKey(last.key);
+  }
+
   useEffect(() => {
     if (prescription && continueAfterRx.current) {
       continueAfterRx.current = false;
@@ -562,8 +692,8 @@ export function SalesScreen() {
     }
   }
 
-  const actions = useRef({ checkout, selectInvoiceType, hold, showAlternatives, printLast });
-  actions.current = { checkout, selectInvoiceType, hold, showAlternatives, printLast };
+  const actions = useRef({ checkout, selectInvoiceType, hold, showAlternatives, printLast, toggleDiscount });
+  actions.current = { checkout, selectInvoiceType, hold, showAlternatives, printLast, toggleDiscount };
   const typeRef = useRef(invoiceType);
   typeRef.current = invoiceType;
 
@@ -574,6 +704,7 @@ export function SalesScreen() {
       { id: 'search', code: 'F2', run: () => searchRef.current?.focus() },
       { id: 'alternatives', code: 'F3', run: () => void actions.current.showAlternatives() },
       { id: 'hold', code: 'F8', run: () => void actions.current.hold() },
+      { id: 'lineDiscount', code: 'F6', run: () => actions.current.toggleDiscount() },
       { id: 'printLast', code: 'KeyP', ctrl: true, run: () => void actions.current.printLast() },
       {
         id: 'type',
@@ -587,7 +718,7 @@ export function SalesScreen() {
   usePageDirty(cart.length > 0);
 
   return (
-    <div className="pos pos2">
+    <div className="pos pos2 sales">
       <div className="pos2__main">
       <div className="pos__search-bar">
         <SearchInput
@@ -607,16 +738,21 @@ export function SalesScreen() {
               // Swallow it: left alone, the same Enter would also submit the
               // quick-add form that opens under the cursor.
               e.preventDefault();
-              const pick = results[Math.min(activeResult, results.length - 1)];
-              if (pick) void addItemToCart(pick, { focusQty: true });
-              // Nothing found for what was typed: offer it as a new item.
-              else if (query.trim()) setQuickAdd({ name: query });
+              void searchEnter();
             } else if (e.code === 'Escape') {
               setQuery('');
               setResults([]);
+              setResultsFor('');
             }
           }}
         />
+        {query ? (
+          <span className="sales__search-hint">
+            <KeyBadge k="Esc" /> {ar.salesUx.clearSearch}
+          </span>
+        ) : (
+          <KeyBadge k="F2" />
+        )}
         <span className="pos__warehouse">
           {ar.sales.warehouse}: {warehouseName}
         </span>
@@ -651,14 +787,44 @@ export function SalesScreen() {
         )}
       </div>
 
-      <div className="btn-row" style={{ marginBlockStart: 0 }}>
-        <p className="hint" style={{ margin: 0 }}>{ar.till.shortcuts}</p>
+      {done && (
+        <div className="sales__done" role="status" aria-live="polite">
+          <div className="sales__done-main">
+            <span className="sales__done-title">{ar.salesUx.doneTitle}</span>
+            <span className="sales__done-meta">
+              {ar.salesUx.doneInvoice.replace('{serial}', String(done.serial))}
+              {done.customer && <> · {ar.salesUx.doneCredit.replace('{customer}', done.customer)}</>}
+            </span>
+            <span className="sales__done-next">{ar.salesUx.doneNext}</span>
+          </div>
+          {done.change !== null && (
+            <div className="sales__done-change">
+              <span>{ar.salesUx.doneChange}</span>
+              <b dir="ltr">
+                {fromPiastresGrouped(Math.max(done.change, 0))} <small>{ar.common.currency}</small>
+              </b>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="btn-row sales__tools">
         <button type="button" className="btn btn--sm" onClick={() => void showHeld()}>
           {ar.till.held}
         </button>
         <button type="button" className="btn btn--sm" disabled={!lastInvoiceId} onClick={() => void printLast()}>
-          {ar.print.lastSale} (Ctrl+P)
+          {ar.salesUx.printLast} <KeyBadge k="Ctrl+P" />
         </button>
+        {cart.length > 0 && (
+          <button
+            type="button"
+            className={showDiscount ? 'btn btn--sm btn--soft' : 'btn btn--sm'}
+            aria-pressed={showDiscount}
+            onClick={toggleDiscount}
+          >
+            {showDiscount ? ar.salesUx.hideDiscount : ar.salesUx.showDiscount} <KeyBadge k="F6" />
+          </button>
+        )}
         {prescription && <span className="badge badge--success">{ar.prescription.attached}</span>}
       </div>
       {nudge.noStock && (
@@ -680,7 +846,12 @@ export function SalesScreen() {
       {error && <div className="alert alert--error">{error}</div>}
 
       {cart.length === 0 ? (
-        <EmptyState title={ar.sales.emptyCart} />
+        // Right after a sale the confirmation says what to do next.
+        !done && (
+          <div className="sales__empty">
+            <EmptyState title={ar.salesUx.emptyTitle} hint={ar.salesUx.emptyHint} />
+          </div>
+        )
       ) : (
         <div className="table-wrap"><table className="datatable pos2__cart">
           <thead>
@@ -689,9 +860,9 @@ export function SalesScreen() {
               <th>{ar.sales.unit}</th>
               <th>{ar.sales.qty}</th>
               <th>{ar.sales.unitPrice}</th>
-              <th>{ar.sales.discount}</th>
+              {discountVisible && <th>{ar.sales.discount}</th>}
               <th>{ar.sales.lineTotal}</th>
-              <th>{ar.sales.available}</th>
+              <th className="sales__col-avail">{ar.sales.available}</th>
               <th />
             </tr>
           </thead>
@@ -701,25 +872,30 @@ export function SalesScreen() {
               const base = lineBase(l);
               const short = base !== null && base > l.availableBase;
               const nearExpiry = l.nearestExpiry && nearExpiryLimit && l.nearestExpiry <= nearExpiryLimit;
+              const hasBadges =
+                l.requiresPrescription || l.item.scheduleClass !== 'none' || l.item.storageCondition !== 'room' || nearExpiry;
               return (
-                <tr key={l.key}>
+                <tr key={l.key} className="sales__line">
                   <td>
-                    <div className="strong">{l.item.nameAr}</div>
-                    <div className="line-links">
+                    <div className="sales__item-name">{l.item.nameAr}</div>
+                    {hasBadges && (
+                      <div className="badges">
+                        {l.requiresPrescription && <span className="badge badge--warning">{ar.sales.warnings.prescription}</span>}
+                        {l.item.scheduleClass !== 'none' && <span className="badge badge--error">{ar.sales.warnings.controlled}</span>}
+                        {l.item.storageCondition !== 'room' && <span className="badge badge--muted">{ar.sales.warnings.fridge}</span>}
+                        {nearExpiry && (
+                          <span className="badge badge--warning">
+                            {ar.sales.warnings.nearExpiry.replace('{date}', l.nearestExpiry!)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {/* Owner tools: faint until the row is hovered or focused (Shift+Tab from the unit reaches them). */}
+                    <div className="line-links sales__line-links">
                       <button type="button" className="line-link" title={ar.sales.editItemHint} onClick={() => openItem(l.item.id)}>
-                        {ar.sales.editItem}
+                        {ar.salesUx.editItem}
                       </button>
                       <ShortageButton itemId={l.item.id} itemName={l.item.nameAr} listed={shortageItems.has(l.item.id)} link />
-                    </div>
-                    <div className="badges">
-                      {l.requiresPrescription && <span className="badge badge--warning">{ar.sales.warnings.prescription}</span>}
-                      {l.item.scheduleClass !== 'none' && <span className="badge badge--error">{ar.sales.warnings.controlled}</span>}
-                      {l.item.storageCondition !== 'room' && <span className="badge badge--muted">{ar.sales.warnings.fridge}</span>}
-                      {nearExpiry && (
-                        <span className="badge badge--warning">
-                          {ar.sales.warnings.nearExpiry.replace('{date}', l.nearestExpiry!)}
-                        </span>
-                      )}
                     </div>
                   </td>
                   <td>
@@ -737,7 +913,7 @@ export function SalesScreen() {
                   </td>
                   <td>
                     <input
-                      className={base === null || short ? 'field field--sm field--invalid' : 'field field--sm'}
+                      className={base === null || short ? 'field field--sm sales__qty field--invalid' : 'field field--sm sales__qty'}
                       dir="ltr"
                       inputMode="decimal"
                       data-qty={l.key}
@@ -746,20 +922,25 @@ export function SalesScreen() {
                       onKeyDown={lineEnter}
                     />
                   </td>
-                  <td dir="ltr">{fromPiastresGrouped(m.unit.salePrice)}</td>
-                  <td>
-                    <input
-                      className="field field--xs"
-                      dir="ltr"
-                      inputMode="decimal"
-                      placeholder="0"
-                      value={l.discountEgp}
-                      onChange={(e) => updateLine(l.key, { discountEgp: toAsciiDigits(e.target.value) })}
-                      onKeyDown={lineEnter}
-                    />
-                  </td>
-                  <td dir="ltr" className="strong">{fromPiastresGrouped(m.after)}</td>
-                  <td className={short ? 'text-bad small' : 'muted small'}>
+                  <td dir="ltr" className="sales__price">{fromPiastresGrouped(m.unit.salePrice)}</td>
+                  {discountVisible && (
+                    <td>
+                      <input
+                        className="field field--xs"
+                        dir="ltr"
+                        inputMode="decimal"
+                        placeholder="0"
+                        data-discount={l.key}
+                        value={l.discountEgp}
+                        // Keep the column while the cursor is in it, even if the text is cleared.
+                        onFocus={() => setShowDiscount(true)}
+                        onChange={(e) => updateLine(l.key, { discountEgp: toAsciiDigits(e.target.value) })}
+                        onKeyDown={lineEnter}
+                      />
+                    </td>
+                  )}
+                  <td dir="ltr" className="sales__line-total">{fromPiastresGrouped(m.after)}</td>
+                  <td className={short ? 'sales__col-avail text-bad small' : 'sales__col-avail muted small'}>
                     {l.availableBase > 0 ? mixedQty(l.availableBase, l.units) : ar.items.list.out}
                   </td>
                   <td>
@@ -785,7 +966,7 @@ export function SalesScreen() {
       <aside className="pos2__side panel">
         <div className="pos2__total">
           <span className="pos2__total-label">{insurance ? ar.insurance.patientPays : ar.sales.total}</span>
-          <span className="pos2__total-value" dir="ltr">
+          <span className="pos2__total-value sales__total-value" dir="ltr">
             {fromPiastresGrouped(insurance ? patientPays : totals.total)} <small>{ar.common.currency}</small>
           </span>
         </div>
@@ -809,7 +990,9 @@ export function SalesScreen() {
         </dl>
         <div className="pos2__fields">
           <label className="formfield">
-            <span className="formfield__label">{ar.sales.invoiceType}</span>
+            <span className="formfield__label sales__label-key">
+              {ar.sales.invoiceType} <KeyBadge k="F4" />
+            </span>
             <select
               className="field"
               value={insurance ? 'insurance' : invoiceType}
@@ -924,10 +1107,10 @@ export function SalesScreen() {
         </button>
         <div className="pos2__secondary">
           <button type="button" className="btn btn--sm" disabled={saving || cart.length === 0} onClick={() => void hold()}>
-            {ar.till.hold}
+            {ar.salesUx.hold} <KeyBadge k="F8" />
           </button>
           <button type="button" className="btn btn--sm" disabled={!results[0] && cart.length === 0} onClick={() => void showAlternatives()}>
-            {ar.till.alternatives}
+            {ar.salesUx.alternatives} <KeyBadge k="F3" />
           </button>
         </div>
       </aside>

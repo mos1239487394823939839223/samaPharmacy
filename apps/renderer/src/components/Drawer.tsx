@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { normalizeArabic } from '@pharmacy/core';
 import { DRAWER_TREE, toneOf, type DrawerNode, type ScreenId } from '../lib/navigation';
 import { attachShortcuts } from '../lib/shortcuts';
+import { useEmployeeMode } from '../lib/employeeMode';
 import { ar } from '../i18n/ar';
 import { ChevronDownIcon, HomeIcon, PlusIcon, SearchIcon, SidebarIcon, XIcon } from './icons';
 
@@ -79,6 +80,15 @@ export function Drawer({ open, overlay = false, activeScreen, onNavigate, pages,
   const [cursor, setCursor] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const isRail = rail && !overlay;
+  // Employee mode: a locked till lists only the screens it may open.
+  const { isAllowed } = useEmployeeMode();
+  const tree = useMemo(
+    () =>
+      DRAWER_TREE.map((g) => ({ ...g, children: g.children?.filter((c) => !c.screen || isAllowed(c.screen)) })).filter(
+        (g) => (g.children?.length ?? 0) > 0
+      ),
+    [isAllowed]
+  );
 
   useEffect(() => writeJson(RAIL_KEY, rail), [rail]);
   useEffect(() => writeJson(COLLAPSED_KEY, collapsed), [collapsed]);
@@ -104,9 +114,9 @@ export function Drawer({ open, overlay = false, activeScreen, onNavigate, pages,
   const matches = useMemo(() => {
     if (!q) return [];
     const all: Array<DrawerNode & { group: string }> = [{ ...HOME, group: '' }];
-    for (const g of DRAWER_TREE) for (const c of g.children ?? []) all.push({ ...c, group: g.label });
+    for (const g of tree) for (const c of g.children ?? []) all.push({ ...c, group: g.label });
     return all.filter((n) => fold(n.label).includes(q) || fold(n.group).includes(q));
-  }, [q]);
+  }, [q, tree]);
   useEffect(() => setCursor(0), [q]);
   // Keep the page on display visible in the open-pages list.
   useEffect(() => {
@@ -256,7 +266,7 @@ export function Drawer({ open, overlay = false, activeScreen, onNavigate, pages,
             <div data-tone="home">
               <MenuItem node={HOME} active={activeScreen === 'dashboard'} rail={isRail} onClick={() => go('dashboard')} />
             </div>
-            {DRAWER_TREE.map((g) => {
+            {tree.map((g) => {
               const holdsActive = g.children?.some((c) => c.screen === activeScreen) ?? false;
               const closed = collapsed.includes(g.label) && !holdsActive;
               return (

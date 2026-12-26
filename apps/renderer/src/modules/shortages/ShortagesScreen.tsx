@@ -22,6 +22,7 @@ import { useRefreshOnActivate, useWorkspace } from '../../lib/workspace';
 import { emitShortagesChanged, useItemUpdated, useShortagesChanged } from '../../lib/itemEvents';
 import { useBarcodeScanner } from '../../hardware/scanner';
 import { loadScannerConfig } from '../../hardware/config';
+import { requestNewOrder } from '../orders/newOrderIntent';
 
 type Scope = 'active' | 'open' | 'ordered' | 'closed';
 type Sort = 'newest' | 'name' | 'stock';
@@ -29,7 +30,7 @@ const PAGE_SIZE = 50;
 const t = ar.shortages;
 
 export function ShortagesScreen() {
-  const { openItem } = useWorkspace();
+  const { openItem, openScreen } = useWorkspace();
   const { showToast } = useToast();
   const [rows, setRows] = useState<ShortageRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -192,6 +193,16 @@ export function ShortagesScreen() {
         </select>
         <button type="button" className="btn btn--sm" disabled={visible.length === 0} onClick={() => void exportList()}>
           {ar.exportCsv.button}
+        </button>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => {
+            requestNewOrder();
+            openScreen('purchases.orders');
+          }}
+        >
+          {ar.orders.makeOrder}
         </button>
       </div>
 

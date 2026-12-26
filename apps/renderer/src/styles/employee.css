@@ -1,0 +1,239 @@
+/*
+ * Employee mode: the big-tile home, the owner PIN dialog, and the lock
+ * buttons in the header. Logical properties only (RTL). Colours come from
+ * the shared tokens and the section tones ([data-tone] → --tone, --tone-soft,
+ * --tone-ink) in styles.css.
+ */
+
+/* ---- Employee home ---- */
+.emp-home {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-inline-size: 72rem;
+  margin-inline: auto;
+  padding-block: var(--space-4) var(--space-8);
+}
+
+.emp-home__head {
+  text-align: center;
+}
+
+.emp-home__title {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.emp-home__subtitle {
+  margin: var(--space-2) 0 0;
+  font-size: 1.25rem;
+  color: var(--text-secondary);
+}
+
+.emp-home__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: var(--space-5);
+}
+
+.emp-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-block-size: 15rem;
+  padding: var(--space-8) var(--space-5);
+  background: var(--surface);
+  border: 2px solid var(--border-default);
+  border-block-start: 6px solid var(--tone);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-md);
+  color: var(--text-primary);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease),
+    transform var(--duration-fast) var(--ease);
+}
+
+.emp-tile:hover,
+.emp-tile:focus-visible {
+  border-color: var(--tone);
+  box-shadow: var(--shadow-lg);
+  transform: translateY(-2px);
+}
+
+.emp-tile:focus-visible {
+  outline: 4px solid var(--tone-soft);
+  outline-offset: 2px;
+}
+
+.emp-tile__key {
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline-start: var(--space-3);
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  border-radius: var(--radius-full);
+  background: var(--tone-soft);
+  color: var(--tone-ink);
+  font-family: inherit;
+  font-size: 1.35rem;
+  font-weight: 800;
+}
+
+.emp-tile__icon {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 5.5rem;
+  block-size: 5.5rem;
+  border-radius: var(--radius-full);
+  background: var(--tone-soft);
+  color: var(--tone);
+}
+
+.emp-tile__icon .icon {
+  inline-size: 3rem;
+  block-size: 3rem;
+  stroke-width: 1.6;
+}
+
+.emp-tile__word {
+  font-size: 1.9rem;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.emp-tile__hint {
+  font-size: 1.1rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.emp-home__keys {
+  margin: 0;
+  text-align: center;
+  font-size: 1rem;
+  color: var(--text-tertiary);
+}
+
+/* ---- Header: owner login / lock ---- */
+.emp-lockbar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.emp-lockbar__badge {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
+  background: var(--warning-50);
+  color: var(--warning-600);
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.emp-lockbar .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.emp-lockbar kbd {
+  font-family: inherit;
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+
+/* ---- Owner PIN dialog ---- */
+.emp-pin__card {
+  inline-size: min(26rem, 100%);
+  align-items: stretch;
+  text-align: center;
+  padding: var(--space-8) var(--space-6);
+  border-radius: var(--radius-xl);
+}
+
+.emp-pin__icon {
+  display: inline-grid;
+  place-items: center;
+  align-self: center;
+  inline-size: 4rem;
+  block-size: 4rem;
+  border-radius: var(--radius-full);
+  background: var(--primary-50);
+  color: var(--primary-600);
+}
+
+.emp-pin__icon .icon {
+  inline-size: 2rem;
+  block-size: 2rem;
+}
+
+.emp-pin__title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 800;
+}
+
+.emp-pin__hint {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.emp-pin__input {
+  font-size: 1.75rem;
+  letter-spacing: 0.4em;
+  text-align: center;
+  block-size: auto;
+  padding-block: var(--space-3);
+}
+
+.emp-pin__actions {
+  justify-content: center;
+}
+
+/* ---- Settings: PIN fields ---- */
+.emp-settings__pin {
+  letter-spacing: 0.3em;
+}
+
+.emp-settings__mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-block-start: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.emp-settings__mode-state--on {
+  color: var(--success-600);
+  font-weight: 700;
+}
+
+@media (max-width: 700px) {
+  .emp-home__grid {
+    grid-template-columns: 1fr;
+  }
+  .emp-tile {
+    min-block-size: 10rem;
+    padding: var(--space-6) var(--space-4);
+  }
+  .emp-lockbar kbd,
+  .emp-lockbar__badge {
+    display: none;
+  }
+}

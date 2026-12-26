@@ -1,0 +1,267 @@
+/* طلبيات الموردين — big, plain, keyboard-first. Logical properties only (RTL). */
+
+.orders-screen {
+  max-inline-size: 1200px;
+}
+
+.orders-title {
+  margin: 0;
+  font-size: var(--fs-md, 1.15rem);
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.orders-hint {
+  margin: 0;
+  font-size: var(--fs-sm, 0.9rem);
+}
+
+.orders-big {
+  min-block-size: 48px;
+  padding-inline: var(--space-5, 20px);
+  font-size: var(--fs-base, 1rem);
+  font-weight: 700;
+}
+
+.orders-new {
+  min-block-size: 56px;
+  font-size: var(--fs-md, 1.1rem);
+}
+
+.orders-list__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4, 16px);
+}
+
+.orders-row {
+  cursor: pointer;
+}
+.orders-row:focus-visible,
+.orders-line:focus-visible {
+  outline: 3px solid var(--primary-600);
+  outline-offset: -3px;
+  background: var(--primary-50);
+}
+
+/* Status badges */
+.orders-status--draft {
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+.orders-status--sent {
+  color: var(--warning-600);
+  background: var(--warning-50);
+}
+.orders-status--received {
+  color: var(--success-600);
+  background: var(--success-50);
+}
+.orders-status--cancelled {
+  color: var(--error-600);
+  background: var(--error-50);
+}
+
+/* Editor */
+.orders-editor__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+}
+
+.orders-step__title {
+  margin: 0 0 var(--space-3, 12px);
+  font-size: var(--fs-base, 1rem);
+  font-weight: 800;
+  color: var(--primary-700);
+}
+
+.orders-picker {
+  position: relative;
+  max-inline-size: 560px;
+}
+.orders-picker__input {
+  min-block-size: 46px;
+  font-size: var(--fs-base, 1rem);
+}
+.orders-picker__opt {
+  inline-size: 100%;
+  text-align: start;
+}
+.orders-picker__opt--active {
+  background: var(--primary-50);
+  color: var(--primary-700);
+  font-weight: 700;
+}
+
+.orders-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  margin-block-start: var(--space-3, 12px);
+}
+.orders-chip {
+  min-block-size: 40px;
+}
+
+.orders-supplier {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+}
+.orders-supplier__name {
+  font-size: var(--fs-md, 1.15rem);
+  font-weight: 800;
+}
+
+.orders-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  margin-block: var(--space-3, 12px);
+}
+.orders-keys {
+  margin-inline-start: auto;
+}
+
+.orders-empty {
+  padding: var(--space-4, 16px);
+  text-align: center;
+}
+
+.orders-lines__pick {
+  inline-size: 56px;
+  text-align: center;
+}
+.orders-check {
+  inline-size: 22px;
+  block-size: 22px;
+  cursor: pointer;
+}
+.orders-line {
+  cursor: pointer;
+}
+.orders-line--on {
+  background: var(--success-50);
+}
+.orders-qty {
+  inline-size: 80px;
+  min-block-size: 40px;
+  text-align: center;
+  font-size: var(--fs-base, 1rem);
+  font-weight: 700;
+}
+.orders-unit {
+  min-inline-size: 90px;
+  min-block-size: 40px;
+}
+
+.orders-reason--shortage {
+  color: var(--error-600);
+  background: var(--error-50);
+}
+.orders-reason--lowStock {
+  color: var(--warning-600);
+  background: var(--warning-50);
+}
+.orders-reason--manual,
+.orders-reason--order {
+  color: var(--primary-700);
+  background: var(--primary-50);
+}
+
+.orders-savebar {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+}
+.orders-savebar__count {
+  font-weight: 700;
+}
+
+/* One order */
+.orders-view__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  margin-block-start: var(--space-2, 8px);
+}
+.orders-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3, 12px);
+}
+.orders-actions__hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* Printed sheet — paper only. */
+.orders-sheet {
+  display: none;
+}
+
+@media print {
+  main.shell__content:has(.orders-sheet) .page-head {
+    display: none !important;
+  }
+  .orders-sheet {
+    display: block;
+    color: #000;
+    font-size: 13pt;
+  }
+  .orders-sheet__head {
+    text-align: center;
+    border-block-end: 2px solid #000;
+    padding-block-end: 8px;
+    margin-block-end: 10px;
+  }
+  .orders-sheet__pharmacy {
+    font-size: 20pt;
+    font-weight: 800;
+  }
+  .orders-sheet__title {
+    font-size: 15pt;
+    font-weight: 700;
+    margin-block-start: 4px;
+  }
+  .orders-sheet__meta {
+    display: flex;
+    justify-content: space-between;
+    margin-block-end: 10px;
+  }
+  .orders-sheet__table {
+    inline-size: 100%;
+    border-collapse: collapse;
+  }
+  .orders-sheet__table th,
+  .orders-sheet__table td {
+    border: 1px solid #000;
+    padding: 6px 8px;
+    text-align: start;
+  }
+  .orders-sheet__table th {
+    background: #eee;
+  }
+  .orders-sheet__table tr {
+    break-inside: avoid;
+  }
+  .orders-sheet__en {
+    font-size: 11pt;
+  }
+  .orders-sheet__thanks {
+    margin-block-start: 16px;
+    text-align: center;
+  }
+}

@@ -34,6 +34,8 @@ import {
   CartIcon,
   AlertIcon,
   CalendarIcon,
+  UndoIcon,
+  ClipboardIcon,
 } from './icons';
 import { errorText } from '../lib/errors';
 
@@ -142,11 +144,14 @@ interface QuickLink {
   icon: React.ReactNode;
 }
 
+/** The day's work first — the same five jobs as the employee home (EmployeeHome) — then the owner's extras. */
 const QUICK_LINKS: QuickLink[] = [
   { label: ar.drawer.salesInvoices, target: 'sales.invoices', icon: <CartIcon /> },
+  { label: ar.drawer.salesReturnByInvoice, target: 'sales.returnByInvoice', icon: <UndoIcon /> },
   { label: ar.drawer.purchaseInvoices, target: 'purchases.invoices', icon: <TruckIcon /> },
-  { label: ar.drawer.itemsList, target: 'items.list', icon: <BoxIcon /> },
+  { label: ar.drawer.supplierOrders, target: 'purchases.orders', icon: <ClipboardIcon /> },
   { label: ar.drawer.itemsShortages, target: 'items.shortages', icon: <AlertIcon /> },
+  { label: ar.drawer.itemsList, target: 'items.list', icon: <BoxIcon /> },
   { label: ar.drawer.itemsExpiry, target: 'items.expiry', icon: <CalendarIcon /> },
   { label: ar.drawer.salesShiftHandover, target: 'sales.shiftHandover', icon: <ClockIcon /> },
 ];

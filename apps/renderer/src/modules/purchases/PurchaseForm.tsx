@@ -1,31 +1,54 @@
 /**
- * فاتورة شراء — blueprint §1.7.
+ * استلام البضاعة (فاتورة شراء) — blueprint §1.7.
  *
- * Supplier autocomplete, per-line expiry, header expenses and extra
- * discount. Landed cost per line is a live client-side preview only — the
+ * Built for someone who has never used a computer: the essentials are on
+ * screen (supplier, cash/credit, invoice no, date; per line item, unit,
+ * quantity, selling price, expiry) and everything else — bonus, discount,
+ * tax, batch, header expenses / extra discount / notes — sits behind
+ * «تفاصيل أكتر». A section that already holds a value is always shown open,
+ * so nothing typed is ever hidden.
+ *
+ * One main action, «استلام البضاعة» (F10): save + confirm, after an in-app
+ * confirm dialog. «حفظ وأكمل بعدين» (F8) keeps a draft.
+ *
+ * Landed cost per line is a live client-side preview only — the
  * authoritative figure is written by confirmPurchaseInvoice inside its
  * transaction, using the exact same packages/core/landedCost() function
  * against the persisted lines, not this preview.
  *
- * The بونص (bonus/free-goods) and ضريبة % (tax) columns have no UI here by
- * request — see the comments on DraftLine.bonusInUnit and DraftLine.taxPct.
+ * A supplier order can hand over a prefill (lib/purchasePrefill.ts): the
+ * supplier and one line per ordered item, quantities filled.
  */
 
 import { mixedQty } from '../../lib/units';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ItemListRow, SupplierRow, WarehouseRow } from '@pharmacy/shared';
+import type { ItemDetail, ItemListRow, SupplierRow, WarehouseRow } from '@pharmacy/shared';
 import { fromPiastres, landedCost, lineValue, parseExpiry, toAsciiDigits, toBaseUnits, todayLocal, type LandedCostLine, fromPiastresGrouped } from '@pharmacy/core';
 import { ar } from '../../i18n/ar';
 import { MoneyInput } from '../../components/MoneyInput';
 import { ExpiryInput } from '../../components/ExpiryInput';
 import { PortalAutocomplete } from '../../components/PortalAutocomplete';
 import { QuickItemDialog } from '../../components/QuickItemDialog';
+import { QuickSupplierDialog } from '../../components/QuickSupplierDialog';
+import { ReceiveConfirmDialog } from '../../components/ReceiveConfirmDialog';
+import { useToast } from '../../components/Toast';
 
 import { useBarcodeScanner } from '../../hardware/scanner';
 import { loadScannerConfig } from '../../hardware/config';
 import { errorText } from '../../lib/errors';
-import { usePageShortcuts } from '../../lib/workspace';
+import { usePageDirty, usePageShortcuts } from '../../lib/workspace';
+import { formatShortcut } from '../../lib/shortcuts';
+import { takePurchasePrefill } from '../../lib/purchasePrefill';
 import { SearchInput } from '../../components/SearchInput';
+import '../../styles/receive.css';
+
+const r = ar.receive;
+
+/** Page shortcuts. F12 = add line (kept). Not F9: it is the recommended
+    scanner prefix (hardware/config.ts), so a scan would open the confirm. */
+const KEY_RECEIVE = { code: 'F10' } as const;
+const KEY_SAVE_LATER = { code: 'F8' } as const;
+const KEY_ADD_LINE = { code: 'F12' } as const;
 
 interface UnitOption {
   id: number;
@@ -49,11 +72,7 @@ interface DraftLine {
   unitId: number | null;
   unitFactor: number;
   qtyInUnit: string;
-  /** No UI to edit this — the بونص column was removed from the grid, so
-      this always stays '' (→ bonusBase 0 in landedCost). Kept as a real
-      field rather than deleted so the concept isn't ripped out of the
-      landed-cost math entirely; re-adding a column here is all it'd take
-      to make free/bonus units editable again. */
+  /** Free/bonus units — behind «تفاصيل أكتر». */
   bonusInUnit: string;
   batchNumber: string;
   expiryDate: string;
@@ -64,16 +83,12 @@ interface DraftLine {
   /** The selling price was typed here: on save it becomes the item's price everywhere. */
   salePriceEdited?: boolean;
   discountPct: string;
-  /** No UI to edit this either — the ضريبة % column was removed from the
-      grid, same reasoning as bonusInUnit above: stays '' (→ taxAmt 0),
-      kept as a real field so landedCost's tax math isn't torn out, just
-      unreachable from this form until a column is added back. */
   taxPct: string;
   /** Current on-hand quantity (base units) for this item in the selected
-      warehouse — null while loading/unknown, so the column can show a
-      loading state instead of a misleading 0. Refreshed whenever the item
-      or the invoice's warehouse changes. */
+      warehouse — null while loading/unknown. */
   qtyOnHand: number | null;
+  /** «تفاصيل أكتر» opened by hand (it is also open whenever an extra holds a value). */
+  showMore: boolean;
 }
 
 /** Base units, or null when the quantity would split a tablet (never throws — used while typing). */
@@ -102,7 +117,13 @@ function priceChanged(l: Pick<DraftLine, 'salePrice' | 'unitId' | 'unitOptions'>
   return l.salePrice != null && l.salePrice > 0 && l.salePrice !== stored;
 }
 
-type LineField = 'item' | 'qty' | 'price' | 'expiry';
+/** Any of the hidden-by-default extras holds a value — then they are always shown. */
+function hasExtras(l: DraftLine): boolean {
+  const filled = (v: string) => v.trim() !== '' && Number(v) !== 0;
+  return filled(l.bonusInUnit) || filled(l.discountPct) || filled(l.taxPct) || l.batchNumber.trim() !== '';
+}
+
+type LineField = 'item' | 'qty' | 'price' | 'expiry' | 'bonus';
 
 let keySeq = 1;
 const newLine = (): DraftLine => ({
@@ -122,7 +143,10 @@ const newLine = (): DraftLine => ({
   discountPct: '',
   taxPct: '',
   qtyOnHand: null,
+  showMore: false,
 });
+
+type Dialog = null | { kind: 'receive' } | { kind: 'discard' } | { kind: 'supplier'; name: string };
 
 interface Props {
   onSaved: () => void;
@@ -130,13 +154,21 @@ interface Props {
 }
 
 export function PurchaseForm({ onSaved, onCancel }: Props) {
+  const { showToast } = useToast();
+
   const [supplierQuery, setSupplierQuery] = useState('');
   const [supplierResults, setSupplierResults] = useState<SupplierRow[]>([]);
+  /** The query the current results belong to — Enter must not pick a stale result. */
+  const [supplierResultsFor, setSupplierResultsFor] = useState('');
+  const [supplierIndex, setSupplierIndex] = useState(0);
   const [supplier, setSupplier] = useState<SupplierRow | null>(null);
   const [supplierBalance, setSupplierBalance] = useState<number | null>(null);
+  const supplierInputRef = useRef<HTMLInputElement>(null);
 
   const [warehouses, setWarehouses] = useState<WarehouseRow[]>([]);
   const [warehouseId, setWarehouseId] = useState<number | null>(null);
+  const warehouseIdRef = useRef(warehouseId);
+  warehouseIdRef.current = warehouseId;
 
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState('');
   const [purchaseType, setPurchaseType] = useState<'cash' | 'credit'>('credit');
@@ -144,20 +176,22 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
   const [expenses, setExpenses] = useState<number | null>(null);
   const [extraDiscountAmt, setExtraDiscountAmt] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
+  const [showInvoiceMore, setShowInvoiceMore] = useState(false);
 
   const [lines, setLines] = useState<DraftLine[]>([newLine()]);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
+  const [dialog, setDialog] = useState<Dialog>(null);
 
   const savedInvoiceId = useRef<number | null>(null);
+  /** Blocks a second submit in the same tick, before `saving` re-renders the buttons. */
+  const submitLock = useRef(false);
+  /** The supplier order this invoice receives (from a prefill). */
+  const [orderId, setOrderId] = useState<number | null>(null);
+  const [prefillLoading, setPrefillLoading] = useState(false);
 
-  // One stable ref per line, keyed by the line's own key — PortalAutocomplete
-  // needs a real anchor element to measure (getBoundingClientRect) for the
-  // item-search dropdown it portals to document.body. A row is rendered
-  // inline inside lines.map() rather than as its own component, so a plain
-  // useRef() per row isn't available; this Map plus a lazy getter gives each
-  // row a ref object that survives across re-renders without violating the
-  // rules of hooks.
+  // One stable ref per line for PortalAutocomplete's anchor (see git history).
   const itemInputRefs = useRef(new Map<number, React.RefObject<HTMLInputElement>>());
   function getItemInputRef(key: number): React.RefObject<HTMLInputElement> {
     let ref = itemInputRefs.current.get(key);
@@ -168,40 +202,49 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
     return ref;
   }
 
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [error]);
+
   useEffect(() => {
     if (!window.api) return;
     void window.api.warehouses.list().then((list) => {
       setWarehouses(list);
-      const def = list.find((w) => w.isDefault);
+      const def = list.find((w) => w.isDefault) ?? list[0];
       if (def) setWarehouseId(def.id);
     });
   }, []);
 
-  // The "current stock" column is scoped to whichever warehouse this
-  // invoice is landing into — switching that selector mid-entry must
-  // refresh every already-picked line's figure, not leave it showing a
-  // stale count from the previously selected warehouse.
+  // The "current stock" figure is scoped to the warehouse this invoice lands
+  // into — switching it must refresh every picked line.
   useEffect(() => {
     if (warehouseId == null) return;
-    for (const line of lines) {
+    for (const line of linesRef.current) {
       if (line.item) loadStockForLine(line.key, line.item.id);
     }
-    // Only re-run when the warehouse itself changes — loadStockForLine
-    // reads the current `lines` via closure, and re-running this on every
-    // line edit would refetch stock on every keystroke.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [warehouseId]);
 
   useEffect(() => {
-    if (!window.api || !supplierQuery.trim()) {
+    // A picked supplier shows its name in the box; that is not a search.
+    if (!window.api || supplier || !supplierQuery.trim()) {
       setSupplierResults([]);
+      setSupplierResultsFor('');
       return;
     }
+    const q = supplierQuery;
     const t = setTimeout(() => {
-      void window.api!.suppliers.search(supplierQuery, 10).then(setSupplierResults);
+      void window.api!.suppliers.search(q, 10).then((res) => {
+        setSupplierResults(res);
+        setSupplierResultsFor(q.trim());
+        setSupplierIndex(0);
+      });
     }, 120);
     return () => clearTimeout(t);
-  }, [supplierQuery]);
+  }, [supplierQuery, supplier]);
 
   useEffect(() => {
     if (!supplier || !window.api) {
@@ -211,52 +254,11 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
     void window.api.suppliers.balance(supplier.id).then(setSupplierBalance);
   }, [supplier]);
 
-  function selectSupplier(s: SupplierRow) {
-    setSupplier(s);
-    setSupplierQuery(s.nameAr);
-    setSupplierResults([]);
-  }
-
   function updateLine(key: number, patch: Partial<DraftLine>) {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   }
 
-  function searchItemsForLine(key: number, query: string) {
-    // Typing again after a selection clears it -- the user is picking a new
-    // item, not editing free text next to the old one.
-    updateLine(key, { itemQuery: query, item: null, itemResults: [], qtyOnHand: null });
-    setSuggestIndex(0);
-    // Only the latest keystroke's results may land: an older, slower search
-    // would otherwise replace them (or reopen the list after a pick).
-    const seq = (searchSeq.current.get(key) ?? 0) + 1;
-    searchSeq.current.set(key, seq);
-    pendingSearch.current.delete(key);
-    if (!window.api || query.trim() === '') return;
-    const p = window.api.items.search(query, 10).then((results) => {
-      if (searchSeq.current.get(key) === seq) updateLine(key, { itemResults: results });
-      return results;
-    });
-    pendingSearch.current.set(key, p);
-  }
-
-  // Current stock for this item in the invoice's warehouse — the whole
-  // point of showing it here is knowing what's already on the shelf before
-  // deciding how much to reorder, so it must be scoped to the same
-  // warehouse the purchase is actually landing stock into, not a
-  // cross-warehouse total that overstates what's really there.
-  function loadStockForLine(key: number, itemId: number) {
-    if (!window.api || warehouseId == null) return;
-    void window.api.stock.sellableBatches(itemId, warehouseId).then((batches) => {
-      const total = batches.reduce((sum, b) => sum + b.qtyOnHand, 0);
-      updateLine(key, { qtyOnHand: total });
-    });
-  }
-
   // ---- Keyboard flow: item → Enter → quantity … → Enter → next line ------
-  // Each line's fields carry data-field; after a state change the focus
-  // request is honoured once the new line is on screen.
-  const linesRef = useRef(lines);
-  linesRef.current = lines;
   const searchSeq = useRef(new Map<number, number>());
   const pendingSearch = useRef(new Map<number, Promise<ItemListRow[]>>());
   const [quickAdd, setQuickAdd] = useState<{ key: number; name: string; barcode?: string } | null>(null);
@@ -301,14 +303,26 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
     setFocusReq({ key: fresh.key, field: 'item' });
   }
 
+  /** After the header: the first picked line still missing something, else the first empty line. */
+  function focusFirstIncomplete() {
+    const all = linesRef.current;
+    for (const l of all) {
+      const m = l.item ? missingField(l) : null;
+      if (m) return setFocusReq({ key: l.key, field: m.field });
+    }
+    const empty = all.find((l) => l.item === null);
+    if (empty) return setFocusReq({ key: empty.key, field: 'item' });
+    nextLine(all[all.length - 1]!.key);
+  }
+
   /** Enter anywhere in a line: complete → next line; otherwise jump to what is missing. */
   function onLineKeyDown(e: React.KeyboardEvent<HTMLDivElement>, line: DraftLine) {
     if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
     const target = e.target as HTMLElement;
     if (target.dataset.field === 'item') return; // handled by the search box itself
+    if (target.tagName === 'BUTTON') return; // «تفاصيل أكتر» / remove: Enter clicks them
     e.preventDefault();
-    // The latest values, not the render this handler was created in: a date
-    // typed digit by digit may land in state a moment after its keystrokes.
+    // The latest values, not the render this handler was created in.
     let current = linesRef.current.find((l) => l.key === line.key) ?? line;
     if (target.dataset.field === 'expiry' && target instanceof HTMLInputElement) {
       const iso = parseExpiry(target.value) ?? '';
@@ -327,6 +341,30 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
     nextLine(line.key);
   }
 
+  function searchItemsForLine(key: number, query: string) {
+    // Typing again after a selection clears it.
+    updateLine(key, { itemQuery: query, item: null, itemResults: [], qtyOnHand: null });
+    setSuggestIndex(0);
+    const seq = (searchSeq.current.get(key) ?? 0) + 1;
+    searchSeq.current.set(key, seq);
+    pendingSearch.current.delete(key);
+    if (!window.api || query.trim() === '') return;
+    const p = window.api.items.search(query, 10).then((results) => {
+      if (searchSeq.current.get(key) === seq) updateLine(key, { itemResults: results });
+      return results;
+    });
+    pendingSearch.current.set(key, p);
+  }
+
+  function loadStockForLine(key: number, itemId: number) {
+    const wh = warehouseIdRef.current;
+    if (!window.api || wh == null) return;
+    void window.api.stock.sellableBatches(itemId, wh).then((batches) => {
+      const total = batches.reduce((sum, b) => sum + b.qtyOnHand, 0);
+      updateLine(key, { qtyOnHand: total });
+    });
+  }
+
   /** ↑/↓ through the suggestions, Enter picks (the first one by default). */
   function onItemKeyDown(e: React.KeyboardEvent<HTMLInputElement>, line: DraftLine) {
     const n = line.itemResults.length;
@@ -342,8 +380,7 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
       if (pick) selectItemForLine(line.key, pick);
       else if (line.item) setFocusReq({ key: line.key, field: 'qty' });
       else if (line.itemQuery.trim()) {
-        // Enter pressed before the results came back: wait for them and take
-        // the first, instead of opening «new item» for a name that exists.
+        // Enter before the results came back: wait for them and take the first.
         const pending = pendingSearch.current.get(line.key);
         const seq = searchSeq.current.get(line.key);
         const name = line.itemQuery;
@@ -354,9 +391,27 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
           else setQuickAdd({ key: line.key, name });
         });
       }
-    } else if (e.code === 'Escape' && n) {
-      updateLine(line.key, { itemResults: [] });
     }
+  }
+
+  /** Units, chosen unit, selling price and derived purchase price from the item's detail. */
+  function applyItemDetail(key: number, detail: ItemDetail | null, wantUnitId: number | null = null) {
+    const options = detail?.units.map((u) => ({ id: u.id, nameAr: u.nameAr, factor: u.factor, salePrice: u.salePrice })) ?? [];
+    // unit_id is a real foreign key to item_units — always the id resolved for this item.
+    const chosen =
+      (wantUnitId != null ? detail?.units.find((u) => u.id === wantUnitId) : undefined) ??
+      detail?.units.find((u) => u.isDefaultSale) ??
+      detail?.units[0];
+    if (!chosen) return updateLine(key, { unitOptions: options });
+    const salePrice = chosen.salePrice > 0 ? chosen.salePrice : null;
+    updateLine(key, {
+      unitOptions: options,
+      unitId: chosen.id,
+      unitFactor: chosen.factor,
+      salePrice,
+      salePriceEdited: false,
+      unitPurchasePrice: priceFromSale(salePrice ?? 0, discountPctRef.current),
+    });
   }
 
   function selectItemForLine(key: number, item: ItemListRow) {
@@ -372,52 +427,131 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
       itemResults: [],
       unitOptions: [],
       unitId: null,
-      // Default to the item's base unit factor; refined once units are
-      // fetched. Purchase entry works in whatever unit the pharmacist types.
       unitFactor: 1,
       qtyOnHand: null,
     });
     loadStockForLine(key, item.id);
     if (!window.api) return;
-    void window.api.items.get(item.id).then((detail) => {
-      const options = detail?.units.map((u) => ({ id: u.id, nameAr: u.nameAr, factor: u.factor, salePrice: u.salePrice })) ?? [];
-      const defaultUnit = detail?.units.find((u) => u.isDefaultSale) ?? detail?.units[0];
-      // unit_id is a real foreign key to item_units (docs/schema.sql) — every
-      // item has its own distinct rows there, so this must carry the actual
-      // id resolved per item, never a hardcoded value that may belong to an
-      // unrelated item or not exist at all.
-      if (defaultUnit) {
-        // The selling price comes from the item; purchase price = it − خصم الصيدلي.
-        const salePrice = defaultUnit.salePrice > 0 ? defaultUnit.salePrice : null;
-        updateLine(key, {
-          unitOptions: options,
-          unitId: defaultUnit.id,
-          unitFactor: defaultUnit.factor,
-          salePrice,
-          salePriceEdited: false,
-          unitPurchasePrice: priceFromSale(salePrice ?? 0, discountPctRef.current),
-        });
-      }
-      else updateLine(key, { unitOptions: options });
-    });
+    void window.api.items.get(item.id).then((detail) => applyItemDetail(key, detail));
   }
 
-  // Barcode scan resolves straight to the item (blueprint hardware doc
-  // §1.4's routing table — reads event.code, never event.key, per rule 4).
-  // Fills whichever line is still empty (the row a pharmacist is about to
-  // type into); if every line already has an item, a fresh row is appended
-  // so scanning item after item just keeps building the invoice downward,
-  // the same rhythm as the POS screen.
+  // ---- Supplier: search, ↑/↓/Enter, quick add ----------------------------
+  function selectSupplier(s: SupplierRow, moveOn = true) {
+    setSupplier(s);
+    setSupplierQuery(s.nameAr);
+    setSupplierResults([]);
+    setSupplierResultsFor('');
+    setSupplierIndex(0);
+    if (moveOn) focusFirstIncomplete();
+  }
+
+  const supplierQ = supplierQuery.trim();
+  /** The "add as new supplier" entry sits after the results while the name is unknown. */
+  const showAddSupplier = !supplier && supplierQ !== '' && supplierResultsFor === supplierQ;
+  const supplierOptionCount = supplierResults.length + (showAddSupplier ? 1 : 0);
+
+  function onSupplierKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    const total = supplierOptionCount;
+    if (e.code === 'ArrowDown' && total) {
+      e.preventDefault();
+      setSupplierIndex((i) => (i + 1) % total);
+    } else if (e.code === 'ArrowUp' && total) {
+      e.preventDefault();
+      setSupplierIndex((i) => (i - 1 + total) % total);
+    } else if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      e.preventDefault();
+      if (supplier) return focusFirstIncomplete();
+      if (!supplierQ) return;
+      if (supplierResultsFor === supplierQ) {
+        const pick = supplierResults[supplierIndex];
+        if (pick) return selectSupplier(pick);
+        return setDialog({ kind: 'supplier', name: supplierQ });
+      }
+      // Enter before the results for this text came back: search now.
+      if (!window.api) return;
+      const q = supplierQ;
+      void window.api.suppliers.search(q, 10).then((res) => {
+        if (res[0]) selectSupplier(res[0]);
+        else setDialog({ kind: 'supplier', name: q });
+      });
+    }
+  }
+
+  /** Enter in a header box (invoice no, date): on to the lines. */
+  function onHeaderEnter(e: React.KeyboardEvent<HTMLElement>) {
+    if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
+    e.preventDefault();
+    if (!supplier) return supplierInputRef.current?.focus();
+    focusFirstIncomplete();
+  }
+
+  // ---- Prefill from a supplier order --------------------------------------
+  const [focusAfterPrefill, setFocusAfterPrefill] = useState(false);
+  useEffect(() => {
+    if (!focusAfterPrefill) return;
+    setFocusAfterPrefill(false);
+    focusFirstIncomplete();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusAfterPrefill]);
+
+  useEffect(() => {
+    // Taken in an effect (not render) so StrictMode's double render cannot
+    // swallow it; the async work below is deliberately not cancelled on
+    // cleanup — the second StrictMode run gets null and does nothing.
+    const prefill = takePurchasePrefill();
+    if (!prefill || !window.api) return;
+    const api = window.api;
+    setOrderId(prefill.orderId);
+    if (prefill.lines.length === 0 && prefill.supplierId == null) return;
+    setPrefillLoading(true);
+    const fresh = prefill.lines.map((p) => ({ line: newLine(), p }));
+    if (fresh.length > 0) setLines(fresh.map((f) => f.line));
+    void (async () => {
+      try {
+        const [sup, details, settings] = await Promise.all([
+          prefill.supplierId != null ? api.suppliers.get(prefill.supplierId) : Promise.resolve(null),
+          Promise.all(fresh.map((f) => api.items.get(f.p.itemId))),
+          api.settings.get(),
+        ]);
+        // The derived purchase prices below need خصم الصيدلي already loaded.
+        setDiscountPct(settings.purchaseDiscountPct);
+        discountPctRef.current = settings.purchaseDiscountPct;
+        if (sup) selectSupplier(sup, false);
+        fresh.forEach(({ line, p }, i) => {
+          const detail = details[i] ?? null;
+          if (!detail) return;
+          updateLine(line.key, {
+            item: detail,
+            itemQuery: detail.nameAr,
+            qtyInUnit: p.qtyInUnit != null && p.qtyInUnit > 0 ? String(p.qtyInUnit) : '',
+          });
+          applyItemDetail(line.key, detail, p.unitId);
+          loadStockForLine(line.key, detail.id);
+        });
+        // Land on what is missing once the filled lines are on screen.
+        if (sup) setFocusAfterPrefill(true);
+        else supplierInputRef.current?.focus();
+      } catch (err) {
+        showToast(r.toasts.orderLoadFailed.replace('{error}', errorText(err)), 'error');
+      } finally {
+        setPrefillLoading(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Barcode scan resolves straight to the item (reads event.code, rule 4).
   useBarcodeScanner(
     async (event) => {
       if (!window.api) return;
       const item = await window.api.items.findByBarcode(event.code);
+      const current = linesRef.current;
       if (!item) {
-        const target = lines.find((l) => l.item === null) ?? lines[lines.length - 1]!;
+        const target = current.find((l) => l.item === null) ?? current[current.length - 1]!;
         setQuickAdd({ key: target.key, name: '', barcode: event.code });
         return;
       }
-      const emptyLine = lines.find((l) => l.item === null);
+      const emptyLine = current.find((l) => l.item === null);
       if (emptyLine) {
         selectItemForLine(emptyLine.key, item);
       } else {
@@ -435,17 +569,11 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
     }
   );
 
-  // Live preview only. Confirmed values are recomputed server-side from the
-  // persisted rows by the exact same landedCost() call.
+  // Live preview only. Confirmed values are recomputed server-side.
   const preview = useMemo(() => {
     const inputs: LandedCostLine[] = [];
-    // landedCost() throws for any line whose qtyBase + bonusBase is <= 0
-    // (packages/core/src/landed-cost.ts) — Number(l.qtyInUnit) > 0 excludes
-    // an entered "0" (a non-empty, and so previously truthy, string) before
-    // it reaches that call. Without this a typed "0" threw inside this
-    // useMemo on every render, crashing the whole form.
-    // A quantity that would split a tablet is left out of the preview (and
-    // rejected on save) instead of throwing inside render and blanking the form.
+    // landedCost() throws for qty + bonus <= 0 or a split tablet — such lines
+    // are left out of the preview (and rejected on save).
     const valid = lines.filter(
       (l) => l.item && safeBase(l.qtyInUnit, l.unitFactor) !== null && l.unitPurchasePrice != null
     );
@@ -461,7 +589,7 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
       inputs.push({ lineNo: l.key, lineTotal: afterTax, qtyBase, bonusBase });
     }
 
-    if (inputs.length === 0) return { subtotal: 0, taxTotal: 0, total: 0, costs: new Map<number, number>(), packCosts: new Map<number, number>() };
+    if (inputs.length === 0) return { subtotal: 0, total: 0, costs: new Map<number, number>(), packCosts: new Map<number, number>() };
 
     const costs = landedCost(inputs, expenses ?? 0, extraDiscountAmt ?? 0);
     const subtotal = valid.reduce((s, l) => s + lineValue(Number(l.qtyInUnit), l.unitPurchasePrice ?? 0), 0);
@@ -469,11 +597,9 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
 
     return {
       subtotal,
-      taxTotal: 0,
       total,
       costs: new Map(costs.map((c) => [c.lineNo, c.landedUnitCost])),
-      // Cost of ONE purchased unit (e.g. one box), bonus included:
-      // (line total + its share of expenses − its share of the extra discount) ÷ (qty + bonus).
+      // Cost of ONE purchased unit (e.g. one box), bonus included.
       packCosts: new Map(
         costs.map((c) => {
           const l = valid.find((x) => x.key === c.lineNo)!;
@@ -485,98 +611,117 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
     };
   }, [lines, expenses, extraDiscountAmt]);
 
-  async function submit(confirmAfterSave: boolean) {
-    setError(null);
-    if (!supplier) return setError(ar.purchases.errors.noSupplier);
-    if (!warehouseId) return setError(ar.purchases.errors.noWarehouse);
+  const pickedCount = lines.filter((l) => l.item).length;
+  const afterLines = lines.reduce((sum, l) => sum + (lineNet(l) ?? 0), 0);
+  const invoiceExtrasFilled = (expenses ?? 0) > 0 || (extraDiscountAmt ?? 0) > 0 || notes.trim() !== '';
+  const invoiceMoreOpen = showInvoiceMore || invoiceExtrasFilled;
+  const hasWork = Boolean(supplier) || pickedCount > 0;
+  usePageDirty(hasWork && savedInvoiceId.current == null);
+
+  /** Everything the server would reject, checked up front; null when the invoice can be saved. */
+  function validate(): string | null {
+    if (!supplier) return ar.purchases.errors.noSupplier;
+    if (!warehouseId) return ar.purchases.errors.noWarehouse;
     const validLines = lines.filter((l) => l.item);
-    if (validLines.length === 0) return setError(ar.purchases.errors.noLines);
-    // landedCost (run at confirm, and already guarded in the live preview
-    // above) rejects any line whose qty + bonus is zero — checked here too
-    // since a line can be added and left at qty "" or "0" without ever
-    // triggering the preview's own filter.
-    if (validLines.some((l) => !(Number(l.qtyInUnit) > 0))) return setError(ar.purchases.errors.qtyRequired);
-    if (invoiceDate > todayLocal()) return setError(ar.purchases.errors.futureDate);
-    // A line with no price was saved at cost 0 — every later profit figure
-    // for that batch was then pure margin. Zero is allowed only when typed.
+    if (validLines.length === 0) return ar.purchases.errors.noLines;
+    if (validLines.some((l) => !(Number(l.qtyInUnit) > 0))) return ar.purchases.errors.qtyRequired;
+    if (invoiceDate > todayLocal()) return ar.purchases.errors.futureDate;
+    // A line with no price would be saved at cost 0 — pure margin forever after.
     const unpriced = validLines.find((l) => l.unitPurchasePrice === null);
-    if (unpriced) return setError(ar.purchases.errors.priceRequired.replace('{item}', unpriced.item!.nameAr));
+    if (unpriced) return ar.purchases.errors.priceRequired.replace('{item}', unpriced.item!.nameAr);
     const pctBad = (v: string) => v.trim() !== '' && !(Number(v) >= 0 && Number(v) <= 100);
-    if (validLines.some((l) => pctBad(l.discountPct) || pctBad(l.taxPct))) return setError(ar.errors['purchase.discountInvalid']);
+    if (validLines.some((l) => pctBad(l.discountPct) || pctBad(l.taxPct))) return ar.errors['purchase.discountInvalid'];
     const badBonus = validLines.find((l) => l.bonusInUnit.trim() !== '' && Number(l.bonusInUnit) !== 0 && safeBase(l.bonusInUnit, l.unitFactor) === null);
-    if (badBonus) return setError(ar.purchases.errors.bonusInvalid.replace('{item}', badBonus.item!.nameAr));
+    if (badBonus) return ar.purchases.errors.bonusInvalid.replace('{item}', badBonus.item!.nameAr);
     const fractional = validLines.find((l) => safeBase(l.qtyInUnit, l.unitFactor) === null);
     if (fractional) {
       const unit = fractional.unitOptions.find((u) => u.id === fractional.unitId);
-      return setError(
-        ar.errors['purchase.qtyNotWhole']
-          .replace('{qty}', fractional.qtyInUnit)
-          .replace('{unit}', unit?.nameAr ?? '')
-          .replace('{item}', fractional.item!.nameAr)
-      );
+      return ar.errors['purchase.qtyNotWhole']
+        .replace('{qty}', fractional.qtyInUnit)
+        .replace('{unit}', unit?.nameAr ?? '')
+        .replace('{item}', fractional.item!.nameAr);
     }
-    // unitId only resolves once items.get() returns (selectItemForLine); an
-    // item with no configured units at all would otherwise reach the
-    // NOT NULL unit_id foreign key with nothing to send.
-    if (validLines.some((l) => l.unitId == null)) return setError(ar.purchases.errors.itemRequired);
-    // Expiry drives FEFO allocation and the expiry report — a blank date on
-    // an item that does track expiry silently breaks both for that batch,
-    // with nothing else in the form or the repository catching it.
-    if (validLines.some((l) => !l.item!.noExpiry && !l.expiryDate)) {
-      return setError(ar.purchases.errors.expiryRequired);
-    }
+    // unitId only resolves once items.get() returns.
+    if (validLines.some((l) => l.unitId == null)) return ar.purchases.errors.itemRequired;
+    // Expiry drives FEFO allocation and the expiry report.
+    if (validLines.some((l) => !l.item!.noExpiry && !l.expiryDate)) return ar.purchases.errors.expiryRequired;
     const expired = validLines.find((l) => !l.item!.noExpiry && l.expiryDate <= todayLocal());
-    if (expired) {
-      return setError(
-        ar.errors['purchase.expiryPast'].replace('{item}', expired.item!.nameAr).replace('{date}', expired.expiryDate)
-      );
-    }
-    if (!window.api) return setError(ar.status.noBridge);
+    if (expired) return ar.errors['purchase.expiryPast'].replace('{item}', expired.item!.nameAr).replace('{date}', expired.expiryDate);
+    if (!window.api) return ar.status.noBridge;
+    return null;
+  }
 
+  /** «استلام البضاعة»: check first, then ask in the confirm dialog. */
+  function requestReceive() {
+    if (saving) return;
+    const problem = validate();
+    setError(problem);
+    if (problem) return;
+    setDialog({ kind: 'receive' });
+  }
+
+  /** «حفظ وأكمل بعدين»: a draft, no stock moves. */
+  function saveLater() {
+    if (saving) return;
+    const problem = validate();
+    setError(problem);
+    if (problem) return;
+    void submit(false);
+  }
+
+  async function submit(confirmAfterSave: boolean) {
+    if (submitLock.current || !window.api || !supplier || !warehouseId) return;
+    submitLock.current = true;
+    setError(null);
     setSaving(true);
+    const api = window.api;
     try {
-      // A draft already saved by an earlier click (e.g. confirm failed and the
-      // pharmacist fixed nothing but clicks confirm again) is confirmed, not
-      // created a second time.
-      if (savedInvoiceId.current != null) {
-        if (confirmAfterSave) await window.api.purchases.confirm(savedInvoiceId.current);
-        onSaved();
-        return;
+      // A draft already saved by an earlier attempt (e.g. confirm failed) is
+      // confirmed, not created a second time.
+      let id = savedInvoiceId.current;
+      if (id == null) {
+        const validLines = lines.filter((l) => l.item);
+        id = await api.purchases.create({
+          supplierInvoiceNo: supplierInvoiceNo.trim() || `AUTO-${Date.now()}`,
+          supplierId: supplier.id,
+          warehouseId,
+          purchaseType,
+          invoiceDate,
+          expenses: expenses ?? 0,
+          extraDiscountAmt: extraDiscountAmt ?? 0,
+          notes: notes.trim() || null,
+          supplierOrderId: orderId,
+          lines: validLines.map((l, i) => ({
+            lineNo: i + 1,
+            itemId: l.item!.id,
+            unitId: l.unitId!,
+            qtyInUnit: Number(l.qtyInUnit),
+            bonusInUnit: l.bonusInUnit ? Number(l.bonusInUnit) : 0,
+            batchNumber: l.batchNumber.trim() || null,
+            expiryDate: l.item!.noExpiry ? null : l.expiryDate || null,
+            unitPurchasePrice: l.unitPurchasePrice ?? 0,
+            ...(l.salePriceEdited && priceChanged(l) ? { salePrice: l.salePrice! } : {}),
+            discountPct: Number(l.discountPct || 0),
+            taxPct: Number(l.taxPct || 0),
+          })),
+        });
+        savedInvoiceId.current = id;
       }
-      const input = {
-        supplierInvoiceNo: supplierInvoiceNo.trim() || `AUTO-${Date.now()}`,
-        supplierId: supplier.id,
-        warehouseId,
-        purchaseType,
-        invoiceDate,
-        expenses: expenses ?? 0,
-        extraDiscountAmt: extraDiscountAmt ?? 0,
-        notes: notes.trim() || null,
-        lines: validLines.map((l, i) => ({
-          lineNo: i + 1,
-          itemId: l.item!.id,
-          unitId: l.unitId!,
-          qtyInUnit: Number(l.qtyInUnit),
-          bonusInUnit: l.bonusInUnit ? Number(l.bonusInUnit) : 0,
-          batchNumber: l.batchNumber.trim() || null,
-          expiryDate: l.item!.noExpiry ? null : l.expiryDate || null,
-          unitPurchasePrice: l.unitPurchasePrice ?? 0,
-          ...(l.salePriceEdited && priceChanged(l) ? { salePrice: l.salePrice! } : {}),
-          discountPct: Number(l.discountPct || 0),
-          taxPct: Number(l.taxPct || 0),
-        })),
-      };
-
-      const id = await window.api.purchases.create(input);
-      savedInvoiceId.current = id;
 
       if (confirmAfterSave) {
-        await window.api.purchases.confirm(id);
+        await api.purchases.confirm(id);
+        showToast(r.toasts.received);
+        // A linked supplier order is marked received by the confirm itself.
+      } else {
+        showToast(r.toasts.draftSaved);
       }
+      setDialog(null);
       onSaved();
     } catch (err) {
+      setDialog(null);
       setError(errorText(err));
     } finally {
+      submitLock.current = false;
       setSaving(false);
     }
   }
@@ -587,20 +732,59 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
     setLines((prev) => [...prev, fresh]);
     setFocusReq({ key: fresh.key, field: 'item' });
   }
-  const addLineRef = useRef(addLine);
-  addLineRef.current = addLine;
 
+  /** Leave the form — asking first when something would be lost. */
+  function requestCancel() {
+    if (saving) return;
+    if (hasWork && savedInvoiceId.current == null) setDialog({ kind: 'discard' });
+    else onCancel();
+  }
+
+  /** Esc closes an open list first; only then does it mean "leave". */
+  function onEscape() {
+    if (linesRef.current.some((l) => l.itemResults.length > 0)) {
+      setLines((prev) => prev.map((l) => (l.itemResults.length ? { ...l, itemResults: [] } : l)));
+      return;
+    }
+    if (supplierResults.length > 0 || showAddSupplier) {
+      setSupplierResults([]);
+      setSupplierResultsFor('');
+      return;
+    }
+    requestCancel();
+  }
+
+  const actions = useRef({ requestReceive, saveLater, addLine, onEscape });
+  actions.current = { requestReceive, saveLater, addLine, onEscape };
+
+  // While a dialog is open it owns the keyboard (its own Enter / Esc).
+  const dialogOpen = dialog !== null || quickAdd !== null;
   usePageShortcuts(
-    () => [
-      { id: 'cancel', code: 'Escape', run: onCancel },
-      { id: 'addRow', code: 'F12', run: () => addLineRef.current() },
-    ],
-    [onCancel]
+    () =>
+      dialogOpen
+        ? []
+        : [
+            { id: 'cancel', code: 'Escape', run: () => actions.current.onEscape() },
+            { id: 'addRow', ...KEY_ADD_LINE, run: () => actions.current.addLine() },
+            { id: 'receive', ...KEY_RECEIVE, run: () => actions.current.requestReceive() },
+            { id: 'saveLater', ...KEY_SAVE_LATER, run: () => actions.current.saveLater() },
+          ],
+    [dialogOpen]
   );
+
+  const supplierCreated = (s: SupplierRow) => {
+    setDialog(null);
+    selectSupplier(s);
+  };
 
   return (
     <div className="item-form">
-      {error && <div className="alert alert--error">{error}</div>}
+      {error && (
+        <div ref={errorRef} className="alert alert--error">
+          {error}
+        </div>
+      )}
+      {orderId != null && <div className="alert alert--info rcv-banner">{prefillLoading ? r.loadingOrder : r.fromOrder}</div>}
 
       <div className="panel">
         <div className="grid2">
@@ -610,66 +794,74 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
               <span className="req"> *</span>
             </span>
             <SearchInput
+              ref={supplierInputRef}
               className="field"
+              autoFocus
               value={supplierQuery}
-              placeholder={ar.purchases.supplierSearch}
+              placeholder={r.supplierPlaceholder}
               onChange={(e) => {
                 setSupplierQuery(e.target.value);
                 setSupplier(null);
               }}
+              onKeyDown={onSupplierKeyDown}
             />
-            {supplierResults.length > 0 && (
+            {(supplierResults.length > 0 || showAddSupplier) && (
               <ul className="autocomplete">
-                {supplierResults.map((s) => (
+                {supplierResults.map((s, i) => (
                   <li key={s.id}>
-                    <button type="button" onClick={() => selectSupplier(s)}>
+                    <button
+                      type="button"
+                      className={i === supplierIndex ? 'autocomplete__active' : undefined}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => selectSupplier(s)}
+                    >
                       <span>{s.nameAr}</span> <span dir="ltr">#{s.code}</span>
                     </button>
                   </li>
                 ))}
+                {showAddSupplier && (
+                  <li>
+                    <button
+                      type="button"
+                      className={
+                        supplierIndex === supplierResults.length ? 'autocomplete__new autocomplete__active' : 'autocomplete__new'
+                      }
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setDialog({ kind: 'supplier', name: supplierQ })}
+                    >
+                      + {r.addSupplierNamed.replace('{name}', supplierQ)}
+                    </button>
+                  </li>
+                )}
               </ul>
+            )}
+            {showAddSupplier && supplierResults.length === 0 && <span className="rcv-supplier-empty">{r.supplierNotFound}</span>}
+            {supplier && (
+              <span className="hint">
+                {ar.purchases.supplierBalance}:{' '}
+                <b dir="ltr">{supplierBalance === null ? '—' : fromPiastres(supplierBalance)}</b>
+              </span>
             )}
           </label>
 
-          {supplier && (
-            <div className="formfield">
-              <span className="formfield__label">{ar.purchases.supplierBalance}</span>
-              <span dir="ltr" className="strong">
-                {supplierBalance === null ? '—' : fromPiastres(supplierBalance)}
-              </span>
-            </div>
-          )}
-
-          <label className="formfield">
-            <span className="formfield__label">
-              {ar.purchases.warehouse}
-              <span className="req"> *</span>
-            </span>
-            <select
-              className="field"
-              value={warehouseId ?? ''}
-              onChange={(e) => setWarehouseId(Number(e.target.value))}
-            >
-              {warehouses.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.nameAr}
-                </option>
+          <div className="formfield">
+            <span className="formfield__label">{r.payment}</span>
+            <div className="segmented rcv-payment" role="radiogroup" aria-label={r.payment}>
+              {(['credit', 'cash'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  role="radio"
+                  aria-checked={purchaseType === t}
+                  className={purchaseType === t ? 'segmented__btn segmented__btn--active' : 'segmented__btn'}
+                  onClick={() => setPurchaseType(t)}
+                >
+                  {t === 'cash' ? ar.purchases.cash : ar.purchases.credit}
+                </button>
               ))}
-            </select>
-          </label>
-
-          <label className="formfield">
-            <span className="formfield__label">{ar.purchases.purchaseType}</span>
-            <select
-              className="field"
-              value={purchaseType}
-              onChange={(e) => setPurchaseType(e.target.value as 'cash' | 'credit')}
-            >
-              <option value="credit">{ar.purchases.credit}</option>
-              <option value="cash">{ar.purchases.cash}</option>
-            </select>
-            <span className="hint">{purchaseType === 'cash' ? ar.purchases.cashHint : ar.purchases.creditHint}</span>
-          </label>
+            </div>
+            <span className="hint">{purchaseType === 'cash' ? r.cashHint : r.creditHint}</span>
+          </div>
 
           <label className="formfield">
             <span className="formfield__label">{ar.purchases.supplierInvoiceNo}</span>
@@ -678,6 +870,7 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
               dir="ltr"
               value={supplierInvoiceNo}
               onChange={(e) => setSupplierInvoiceNo(e.target.value)}
+              onKeyDown={onHeaderEnter}
             />
           </label>
 
@@ -689,14 +882,32 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
               dir="ltr"
               value={invoiceDate}
               onChange={(e) => setInvoiceDate(e.target.value)}
+              onKeyDown={onHeaderEnter}
             />
           </label>
+
+          {/* One warehouse (the usual case) needs no question. */}
+          {warehouses.length > 1 && (
+            <label className="formfield">
+              <span className="formfield__label">
+                {ar.purchases.warehouse}
+                <span className="req"> *</span>
+              </span>
+              <select className="field" value={warehouseId ?? ''} onChange={(e) => setWarehouseId(Number(e.target.value))}>
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.nameAr}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
         <section className="plines" aria-label={ar.items.tabs.pricing}>
           <div className="plines__head">
             <h2 className="section-heading section-heading--inline">{ar.items.tabs.pricing}</h2>
-            <span className="muted small">{ar.purchases.lines.count.replace('{n}', String(lines.filter((l) => l.item).length))}</span>
+            <span className="muted small">{ar.purchases.lines.count.replace('{n}', String(pickedCount))}</span>
           </div>
 
           {lines.map((line, index) => {
@@ -705,6 +916,11 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
             const packCost = preview.packCosts.get(line.key);
             const unitName = line.unitOptions.find((u) => u.id === line.unitId)?.nameAr ?? '';
             const baseName = line.unitOptions.find((u) => u.factor === 1)?.nameAr ?? '';
+            const extrasFilled = hasExtras(line);
+            const moreOpen = line.showMore || extrasFilled;
+            // The landed unit cost only says something new when bonus,
+            // discounts, tax or expenses moved it off the purchase price.
+            const showCost = packCost !== undefined && packCost !== line.unitPurchasePrice;
             return (
               <div
                 key={line.key}
@@ -807,17 +1023,6 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
                     />
                   </label>
                   <label className="formfield">
-                    <span className="formfield__label">{ar.purchases.grid.bonus}</span>
-                    <input
-                      className="field"
-                      dir="ltr"
-                      inputMode="decimal"
-                      placeholder="0"
-                      value={line.bonusInUnit}
-                      onChange={(e) => updateLine(line.key, { bonusInUnit: toAsciiDigits(e.target.value) })}
-                    />
-                  </label>
-                  <label className="formfield">
                     <span className="formfield__label">
                       {ar.purchases.grid.price}
                       <span className="req"> *</span>
@@ -845,37 +1050,6 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
                     )}
                   </label>
                   <label className="formfield">
-                    <span className="formfield__label">{ar.purchases.grid.discount}</span>
-                    <input
-                      className="field"
-                      dir="ltr"
-                      inputMode="decimal"
-                      placeholder="0"
-                      value={line.discountPct}
-                      onChange={(e) => updateLine(line.key, { discountPct: toAsciiDigits(e.target.value) })}
-                    />
-                  </label>
-                  <label className="formfield">
-                    <span className="formfield__label">{ar.purchases.grid.tax}</span>
-                    <input
-                      className="field"
-                      dir="ltr"
-                      inputMode="decimal"
-                      placeholder="0"
-                      value={line.taxPct}
-                      onChange={(e) => updateLine(line.key, { taxPct: toAsciiDigits(e.target.value) })}
-                    />
-                  </label>
-                  <label className="formfield">
-                    <span className="formfield__label">{ar.purchases.grid.batchNumber}</span>
-                    <input
-                      className="field"
-                      dir="ltr"
-                      value={line.batchNumber}
-                      onChange={(e) => updateLine(line.key, { batchNumber: e.target.value })}
-                    />
-                  </label>
-                  <label className="formfield">
                     <span className="formfield__label">
                       {ar.purchases.grid.expiryDate}
                       {!line.item?.noExpiry && <span className="req"> *</span>}
@@ -887,19 +1061,84 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
                       onChange={(iso) => updateLine(line.key, { expiryDate: iso })}
                     />
                   </label>
+                  {!extrasFilled && (
+                    <button
+                      type="button"
+                      className="rcv-more rcv-more--line"
+                      aria-expanded={moreOpen}
+                      onClick={() => {
+                        updateLine(line.key, { showMore: !moreOpen });
+                        if (!moreOpen) setFocusReq({ key: line.key, field: 'bonus' });
+                      }}
+                    >
+                      {moreOpen ? `▴ ${r.lessDetails}` : `▾ ${r.moreDetails}`}
+                    </button>
+                  )}
                 </div>
+
+                {moreOpen && (
+                  <div className="pline__fields rcv-extra">
+                    <label className="formfield">
+                      <span className="formfield__label">{ar.purchases.grid.bonus}</span>
+                      <input
+                        className="field"
+                        dir="ltr"
+                        inputMode="decimal"
+                        placeholder="0"
+                        data-field="bonus"
+                        value={line.bonusInUnit}
+                        onChange={(e) => updateLine(line.key, { bonusInUnit: toAsciiDigits(e.target.value) })}
+                      />
+                    </label>
+                    <label className="formfield">
+                      <span className="formfield__label">{ar.purchases.grid.discount}</span>
+                      <input
+                        className="field"
+                        dir="ltr"
+                        inputMode="decimal"
+                        placeholder="0"
+                        value={line.discountPct}
+                        onChange={(e) => updateLine(line.key, { discountPct: toAsciiDigits(e.target.value) })}
+                      />
+                    </label>
+                    <label className="formfield">
+                      <span className="formfield__label">{ar.purchases.grid.tax}</span>
+                      <input
+                        className="field"
+                        dir="ltr"
+                        inputMode="decimal"
+                        placeholder="0"
+                        value={line.taxPct}
+                        onChange={(e) => updateLine(line.key, { taxPct: toAsciiDigits(e.target.value) })}
+                      />
+                    </label>
+                    <label className="formfield">
+                      <span className="formfield__label">{ar.purchases.grid.batchNumber}</span>
+                      <input
+                        className="field"
+                        dir="ltr"
+                        value={line.batchNumber}
+                        onChange={(e) => updateLine(line.key, { batchNumber: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                )}
 
                 {lineHint?.key === line.key && <div className="pline__hint">{lineHint.text}</div>}
                 {line.item && (
                   <div className="pline__foot">
                     <span>
-                      {ar.purchases.lines.unitCost.replace('{unit}', unitName)}:{' '}
-                      <b dir="ltr">{packCost !== undefined ? fromPiastres(packCost) : '—'}</b>
-                      {line.unitFactor > 1 && cost !== undefined && (
-                        <span className="muted">
-                          {' '}
-                          · {ar.purchases.lines.baseCost.replace('{base}', baseName)}: <span dir="ltr">{fromPiastresGrouped(cost)}</span>
-                        </span>
+                      {showCost && (
+                        <>
+                          {ar.purchases.lines.unitCost.replace('{unit}', unitName)}:{' '}
+                          <b dir="ltr">{fromPiastres(packCost!)}</b>
+                          {line.unitFactor > 1 && cost !== undefined && (
+                            <span className="muted">
+                              {' '}
+                              · {ar.purchases.lines.baseCost.replace('{base}', baseName)}: <span dir="ltr">{fromPiastresGrouped(cost)}</span>
+                            </span>
+                          )}
+                        </>
                       )}
                     </span>
                     <span className="pline__total">
@@ -912,76 +1151,162 @@ export function PurchaseForm({ onSaved, onCancel }: Props) {
           })}
 
           <div className="plines__actions">
-            <button type="button" className="btn plines__add" onClick={() => addLineRef.current()}>
+            <button type="button" className="btn plines__add" onClick={() => actions.current.addLine()}>
               + {ar.purchases.lines.add}
             </button>
-            <span className="muted small">{ar.purchases.lines.enterTip}</span>
+            <span className="muted small">{r.enterTip}</span>
           </div>
         </section>
 
-        <div className="grid2">
-          <label className="formfield">
-            <span className="formfield__label">{ar.purchases.expenses}</span>
-            <MoneyInput value={expenses} onChange={setExpenses} />
-          </label>
-          <label className="formfield">
-            <span className="formfield__label">{ar.purchases.extraDiscountAmt}</span>
-            <MoneyInput value={extraDiscountAmt} onChange={setExtraDiscountAmt} />
-          </label>
-          <label className="formfield span2">
-            <span className="formfield__label">{ar.purchases.notes}</span>
-            <input className="field" value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </label>
-        </div>
+        {!invoiceExtrasFilled && (
+          <button
+            type="button"
+            className="rcv-more"
+            aria-expanded={invoiceMoreOpen}
+            onClick={() => setShowInvoiceMore((v) => !v)}
+          >
+            {invoiceMoreOpen ? `▴ ${r.lessDetails}` : `▾ ${r.moreDetails}`}
+            <span className="rcv-more__hint">({r.invoiceMoreHint})</span>
+          </button>
+        )}
+        {invoiceMoreOpen && (
+          <div className="grid2">
+            <label className="formfield">
+              <span className="formfield__label">{ar.purchases.expenses}</span>
+              <MoneyInput value={expenses} onChange={setExpenses} />
+            </label>
+            <label className="formfield">
+              <span className="formfield__label">{ar.purchases.extraDiscountAmt}</span>
+              <MoneyInput value={extraDiscountAmt} onChange={setExtraDiscountAmt} />
+            </label>
+            <label className="formfield span2">
+              <span className="formfield__label">{ar.purchases.notes}</span>
+              <input className="field" value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </label>
+          </div>
+        )}
 
-        <div className="psummary">
-          <div>
-            <span>{ar.purchases.lines.gross}</span>
-            <b dir="ltr">{fromPiastresGrouped(preview.subtotal)}</b>
-          </div>
-          <div>
-            <span>{ar.purchases.lines.afterLines}</span>
-            <b dir="ltr">{fromPiastresGrouped(lines.reduce((sum, l) => sum + (lineNet(l) ?? 0), 0))}</b>
-          </div>
-          {(expenses ?? 0) > 0 && (
+        {/* The breakdown only when something sits between the lines and the total. */}
+        {(preview.subtotal !== afterLines || invoiceExtrasFilled) && (
+          <div className="psummary">
             <div>
-              <span>{ar.purchases.expenses}</span>
-              <b dir="ltr">+{fromPiastres(expenses ?? 0)}</b>
+              <span>{ar.purchases.lines.gross}</span>
+              <b dir="ltr">{fromPiastresGrouped(preview.subtotal)}</b>
             </div>
-          )}
-          {(extraDiscountAmt ?? 0) > 0 && (
             <div>
-              <span>{ar.purchases.extraDiscountAmt}</span>
-              <b dir="ltr">−{fromPiastres(extraDiscountAmt ?? 0)}</b>
+              <span>{ar.purchases.lines.afterLines}</span>
+              <b dir="ltr">{fromPiastresGrouped(afterLines)}</b>
             </div>
-          )}
-          <div className="psummary__total">
-            <span>{ar.purchases.total}</span>
-            <b dir="ltr">{fromPiastresGrouped(preview.total)}</b>
+            {(expenses ?? 0) > 0 && (
+              <div>
+                <span>{ar.purchases.expenses}</span>
+                <b dir="ltr">+{fromPiastres(expenses ?? 0)}</b>
+              </div>
+            )}
+            {(extraDiscountAmt ?? 0) > 0 && (
+              <div>
+                <span>{ar.purchases.extraDiscountAmt}</span>
+                <b dir="ltr">−{fromPiastres(extraDiscountAmt ?? 0)}</b>
+              </div>
+            )}
+            <div className="psummary__total">
+              <span>{ar.purchases.total}</span>
+              <b dir="ltr">{fromPiastresGrouped(preview.total)}</b>
+            </div>
           </div>
-        </div>
+        )}
       </div>
-      {/* Always in view: what the invoice comes to, and what to do with it. */}
+
+      {/* Always in view: what the invoice comes to, and the one thing to do with it. */}
       <div className="form-savebar">
         <div className="form-savebar__sum">
           <span className="form-savebar__label">{ar.purchases.total}</span>
           <b dir="ltr">
             {fromPiastresGrouped(preview.total)} <small>{ar.common.currency}</small>
           </b>
-          <span className="form-savebar__hint">{ar.purchases.confirmWarning}</span>
+          <span className="form-savebar__hint">{r.savebarHint}</span>
         </div>
-        <div className="form-savebar__actions">
-          <button type="button" className="btn" onClick={onCancel} disabled={saving}>
-            {ar.items.actions.cancel}
+        <div className="form-savebar__actions rcv-savebar__actions">
+          <button type="button" className="btn btn--sm" onClick={requestCancel} disabled={saving}>
+            <span>{r.cancel}</span>
+            <span className="btn__badge btn__badge--muted" dir="ltr">
+              Esc
+            </span>
           </button>
-          <button type="button" className="btn" onClick={() => void submit(false)} disabled={saving}>
-            {ar.purchases.save}
+          <button type="button" className="btn btn--sm" onClick={saveLater} disabled={saving}>
+            <span>{r.saveLater}</span>
+            <span className="btn__badge btn__badge--muted" dir="ltr">
+              {formatShortcut(KEY_SAVE_LATER)}
+            </span>
           </button>
-          <button type="button" className="btn btn--primary" onClick={() => void submit(true)} disabled={saving}>
-            {ar.purchases.confirm}
+          <button type="button" className="btn btn--primary rcv-receive" onClick={requestReceive} disabled={saving || prefillLoading}>
+            <span>{r.receive}</span>
+            <span className="btn__badge" dir="ltr">
+              {formatShortcut(KEY_RECEIVE)}
+            </span>
           </button>
         </div>
       </div>
+
+      {dialog?.kind === 'receive' && (
+        <ReceiveConfirmDialog
+          title={r.confirm.title}
+          confirmLabel={r.confirm.yes}
+          cancelLabel={r.confirm.back}
+          busy={saving}
+          onConfirm={() => void submit(true)}
+          onCancel={() => setDialog(null)}
+        >
+          <dl className="rcv-summary">
+            <div>
+              <dt>{r.confirm.supplier}</dt>
+              <dd>{supplier?.nameAr ?? '—'}</dd>
+            </div>
+            <div>
+              <dt>{r.confirm.items}</dt>
+              <dd>{pickedCount}</dd>
+            </div>
+            <div>
+              <dt>{r.confirm.payment}</dt>
+              <dd>{purchaseType === 'cash' ? ar.purchases.cash : ar.purchases.credit}</dd>
+            </div>
+            <div className="rcv-summary__total">
+              <dt>{r.confirm.total}</dt>
+              <dd dir="ltr">
+                {fromPiastresGrouped(preview.total)} <small>{ar.common.currency}</small>
+              </dd>
+            </div>
+          </dl>
+          <p className="rcv-dialog__body">{r.confirm.body}</p>
+        </ReceiveConfirmDialog>
+      )}
+
+      {dialog?.kind === 'discard' && (
+        <ReceiveConfirmDialog
+          title={r.discard.title}
+          confirmLabel={r.discard.yes}
+          cancelLabel={r.discard.back}
+          danger
+          onConfirm={() => {
+            setDialog(null);
+            onCancel();
+          }}
+          onCancel={() => setDialog(null)}
+        >
+          <p className="rcv-dialog__body">{r.discard.body}</p>
+        </ReceiveConfirmDialog>
+      )}
+
+      {dialog?.kind === 'supplier' && (
+        <QuickSupplierDialog
+          initialName={dialog.name}
+          onCreated={supplierCreated}
+          onClose={() => {
+            setDialog(null);
+            supplierInputRef.current?.focus();
+          }}
+        />
+      )}
 
       {quickAdd && (
         <QuickItemDialog

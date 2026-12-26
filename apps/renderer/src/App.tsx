@@ -15,6 +15,8 @@ import { Drawer } from './components/Drawer';
 import { Placeholder } from './components/Placeholder';
 import { HealthCheck } from './components/HealthCheck';
 import { Dashboard } from './components/Dashboard';
+import { EmployeeHome } from './components/EmployeeHome';
+import { EMPLOYEE_SCREENS, EmployeeModeProvider, OWNER_LOCK_SHORTCUT, useEmployeeMode } from './lib/employeeMode';
 import { ItemsScreen } from './modules/items/ItemsScreen';
 import { WarehousesScreen } from './modules/warehouses/WarehousesScreen';
 import { SuppliersScreen } from './modules/suppliers/SuppliersScreen';
@@ -46,6 +48,7 @@ import { ShortagesScreen } from './modules/shortages/ShortagesScreen';
 import { ValuationScreen } from './modules/stock/ValuationScreen';
 import { OpeningStockScreen } from './modules/stock/OpeningStockScreen';
 import { ItemEditPage } from './modules/items/ItemEditPage';
+import { OrdersScreen } from './modules/orders/OrdersScreen';
 import { useToast } from './components/Toast';
 import { errorText } from './lib/errors';
 import { encodeAppError } from '@pharmacy/shared';
@@ -97,9 +100,9 @@ function PrinterNotices() {
 }
 
 /** The screen component for a page. `query` is the global-search text it opens with. */
-function renderScreen(screen: ScreenId, query: string, navigate: (s: ScreenId) => void) {
+function renderScreen(screen: ScreenId, query: string, navigate: (s: ScreenId) => void, locked: boolean) {
     return screen === 'dashboard' ? (
-              <Dashboard onNavigate={navigate} />
+              locked ? <EmployeeHome onNavigate={navigate} /> : <Dashboard onNavigate={navigate} />
             ) : screen === 'health' ? (
               <HealthCheck />
             ) : screen === 'items.list' ? (
@@ -158,6 +161,8 @@ function renderScreen(screen: ScreenId, query: string, navigate: (s: ScreenId) =
               <ValuationScreen />
             ) : screen === 'items.shortages' ? (
               <ShortagesScreen />
+            ) : screen === 'purchases.orders' ? (
+              <OrdersScreen />
             ) : screen === 'items.edit' ? (
               <ItemEditPage showBadges={SHOW_FORM_SHORTCUT_BADGES} />
             ) : (
@@ -196,11 +201,13 @@ const pagePrefix = Math.random().toString(36).slice(2, 7);
 let pageSeq = 1;
 const newPage = (screen: ScreenId, query = ''): Page => ({ id: `p-${pagePrefix}-${pageSeq++}`, screen, query });
 
-function restorePages(): Page[] {
+function restorePages(isAllowed: (s: ScreenId) => boolean): Page[] {
   try {
     const raw = localStorage.getItem(PAGES_KEY);
     const screens = raw ? (JSON.parse(raw) as string[]) : [];
-    const valid = screens.filter((s): s is ScreenId => s in SCREEN_LABELS && !TRANSIENT.includes(s as ScreenId));
+    const valid = screens.filter(
+      (s): s is ScreenId => s in SCREEN_LABELS && !TRANSIENT.includes(s as ScreenId) && isAllowed(s as ScreenId)
+    );
     if (valid.length > 0) return valid.slice(0, MAX_PAGES).map((s) => newPage(s));
   } catch {
     /* corrupt or blocked storage — start fresh */
@@ -209,7 +216,20 @@ function restorePages(): Page[] {
 }
 
 export function App() {
-  const [pages, setPages] = useState<Page[]>(restorePages);
+  return (
+    <ToastProvider>
+      <EmployeeModeProvider>
+        <Shell />
+      </EmployeeModeProvider>
+    </ToastProvider>
+  );
+}
+
+function Shell() {
+  const employee = useEmployeeMode();
+  const { showToast } = useToast();
+  // A locked till restores only the pages it may show.
+  const [pages, setPages] = useState<Page[]>(() => restorePages(employee.isAllowed));
   const [activeId, setActiveId] = useState<string>(() => pages[0]!.id);
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
   const [drawerOpen, setDrawerOpen] = useState(() => readFlag(DRAWER_KEY, true));
@@ -247,6 +267,11 @@ export function App() {
 
   /** Open a screen: focus its page if already open, otherwise open a new page. */
   function navigate(target: ScreenId, opts: { query?: string; newInstance?: boolean } = {}) {
+    // Employee mode: the one gate every route passes (menu, shortcuts, links inside pages).
+    if (!employee.isAllowed(target)) {
+      showToast(ar.employee.blocked, 'error');
+      return;
+    }
     const existing = !opts.newInstance ? pages.find((p) => p.screen === target) : undefined;
     if (existing && opts.query === undefined) {
       setActiveId(existing.id);
@@ -287,6 +312,38 @@ export function App() {
       const { [id]: _gone, ...rest } = d;
       return rest;
     });
+  }
+
+  /**
+   * Back to employee mode: close every page a locked till may not show
+   * (asking first about unsaved work, as closing a tab does), then lock.
+   * Cancelling any of those questions cancels the lock.
+   */
+  function lockNow() {
+    const blocked = pages.filter((p) => !EMPLOYEE_SCREENS.has(p.screen));
+    for (const p of blocked) {
+      if (dirty[p.id] && !window.confirm(ar.workspace.confirmCloseDirty.replace('{page}', pageLabel(p)))) {
+        setActiveId(p.id);
+        showToast(ar.employee.lockCancelled, 'info');
+        return;
+      }
+    }
+    const gone = new Set(blocked.map((p) => p.id));
+    const remaining = pages.filter((p) => !gone.has(p.id));
+    const home = remaining.find((p) => p.screen === 'dashboard') ?? newPage('dashboard');
+    const next = remaining.includes(home) ? remaining : [home, ...remaining];
+    setPages(next);
+    // The employee lands on the big-tile home.
+    setActiveId(home.id);
+    setDirty((d) => Object.fromEntries(Object.entries(d).filter(([id]) => !gone.has(id))));
+    employee.lock();
+    showToast(ar.employee.lockedDone, 'info');
+  }
+
+  function toggleOwnerLock() {
+    if (!employee.enabled) return;
+    if (employee.locked) employee.requestUnlock();
+    else lockNow();
   }
 
   /** Edit an item on its own page, coming back to `fromPageId` afterwards. */
@@ -332,8 +389,8 @@ export function App() {
   }, [pages]);
 
   // Latest handlers for the document-level shortcuts below.
-  const actions = useRef({ navigate, closePage, cycle, activeId });
-  actions.current = { navigate, closePage, cycle, activeId };
+  const actions = useRef({ navigate, closePage, cycle, activeId, toggleOwnerLock });
+  actions.current = { navigate, closePage, cycle, activeId, toggleOwnerLock };
 
   const bindings = useMemo<ShortcutBinding[]>(
     () => [
@@ -345,6 +402,7 @@ export function App() {
       { id: 'closePage', code: 'KeyW', ctrl: true, run: () => actions.current.closePage(actions.current.activeId) },
       { id: 'nextPage', code: 'Tab', ctrl: true, run: () => actions.current.cycle(1) },
       { id: 'prevPage', code: 'Tab', ctrl: true, shift: true, run: () => actions.current.cycle(-1) },
+      { id: 'ownerLock', ...OWNER_LOCK_SHORTCUT, run: () => actions.current.toggleOwnerLock() },
     ],
     []
   );
@@ -364,7 +422,7 @@ export function App() {
   }, []);
 
   return (
-    <ToastProvider>
+    <>
       <PrinterNotices />
       <div className="shell">
         <Toolbar
@@ -372,6 +430,7 @@ export function App() {
           onNavigate={(s) => navigate(s)}
           onToggleDrawer={() => (compact ? setOverlayOpen((v) => !v) : setDrawerOpen((v) => !v))}
           onSearchNavigate={(s, q) => navigate(s, { query: q })}
+          onLock={lockNow}
         />
 
         <div className="shell__body">
@@ -411,19 +470,22 @@ export function App() {
                 }}
               >
                 <ErrorBoundary>
-                  <header className="page-head">
-                    <h1 className="shell__heading">{pageLabel(page)}</h1>
-                    {(ar.guide as Record<string, string>)[page.screen] && (
-                      <p className="page-head__guide">{(ar.guide as Record<string, string>)[page.screen]}</p>
-                    )}
-                  </header>
-                  {renderScreen(page.screen, page.query, (s) => navigate(s))}
+                  {/* The employee home carries its own big greeting instead of the owner's summary heading. */}
+                  {!(employee.locked && page.screen === 'dashboard') && (
+                    <header className="page-head">
+                      <h1 className="shell__heading">{pageLabel(page)}</h1>
+                      {(ar.guide as Record<string, string>)[page.screen] && (
+                        <p className="page-head__guide">{(ar.guide as Record<string, string>)[page.screen]}</p>
+                      )}
+                    </header>
+                  )}
+                  {renderScreen(page.screen, page.query, (s) => navigate(s), employee.locked)}
                 </ErrorBoundary>
               </PageProvider>
             </main>
           ))}
         </div>
       </div>
-    </ToastProvider>
+    </>
   );
 }

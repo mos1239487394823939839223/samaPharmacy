@@ -6,6 +6,8 @@ import { MenuIcon, SearchIcon, BoxIcon, UsersIcon, PillIcon } from './icons';
 import { savePharmacyName, usePharmacyName } from '../lib/pharmacyName';
 import type { ScreenId } from '../lib/navigation';
 import { SearchInput } from './SearchInput';
+import { useEmployeeMode } from '../lib/employeeMode';
+import { LockIcon, UnlockIcon } from './OwnerPinDialog';
 
 interface Props {
   activeScreen: ScreenId;
@@ -16,6 +18,8 @@ interface Props {
       "jump to result" means "open the screen that already knows how to
       display and edit this record, pre-filtered to it." */
   onSearchNavigate: (screen: ScreenId, query: string) => void;
+  /** Employee mode: close the owner's pages and lock (App owns the pages). */
+  onLock: () => void;
 }
 
 const RESULT_LIMIT = 5;
@@ -27,7 +31,7 @@ const RESULT_LIMIT = 5;
  * calls per keystroke (debounced) is an acceptable cost at this result
  * count; a heavier global index is unwarranted for two lookups.
  */
-export function Toolbar({ onToggleDrawer, onSearchNavigate }: Props) {
+export function Toolbar({ onToggleDrawer, onSearchNavigate, onLock }: Props) {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<ItemListRow[]>([]);
   const [customers, setCustomers] = useState<CustomerRow[]>([]);
@@ -232,6 +236,8 @@ export function Toolbar({ onToggleDrawer, onSearchNavigate }: Props) {
       </div>
 
       <div className="header__spacer" />
+
+      <OwnerLockButton onLock={onLock} />
     </header>
   );
 }
@@ -242,6 +248,7 @@ export function Toolbar({ onToggleDrawer, onSearchNavigate }: Props) {
  * so the header shows the pharmacy rather than a person.
  */
 function PharmacyBadge() {
+  const { locked } = useEmployeeMode();
   const name = usePharmacyName();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -285,6 +292,18 @@ function PharmacyBadge() {
     );
   }
 
+  // Renaming is the owner's job: a locked till shows the name only.
+  if (locked) {
+    return (
+      <div className="brand">
+        <span className="brand__mark">
+          <PillIcon className="icon--sm" />
+        </span>
+        <span className="brand__name">{label}</span>
+      </div>
+    );
+  }
+
   return (
     <button
       type="button"
@@ -302,5 +321,34 @@ function PharmacyBadge() {
       <span className="brand__name">{label}</span>
       <span className="brand__edit" aria-hidden="true">✎</span>
     </button>
+  );
+}
+
+/**
+ * Employee mode only: «دخول المدير» while locked (opens the PIN dialog),
+ * «قفل» once the owner is in. Ctrl+Shift+L does the same from anywhere.
+ */
+function OwnerLockButton({ onLock }: { onLock: () => void }) {
+  const { enabled, locked, requestUnlock } = useEmployeeMode();
+  if (!enabled) return null;
+  return (
+    <div className="emp-lockbar">
+      {locked ? (
+        <>
+          <span className="emp-lockbar__badge">{ar.employee.lockedBadge}</span>
+          <button type="button" className="btn btn--sm" onClick={requestUnlock} title={`${ar.employee.ownerLogin} (Ctrl+Shift+L)`}>
+            <UnlockIcon className="icon--sm" />
+            {ar.employee.ownerLogin}
+            <kbd dir="ltr">Ctrl+Shift+L</kbd>
+          </button>
+        </>
+      ) : (
+        <button type="button" className="btn btn--sm btn--primary" onClick={onLock} title={`${ar.employee.lockTitle} (Ctrl+Shift+L)`}>
+          <LockIcon className="icon--sm" />
+          {ar.employee.lock}
+          <kbd dir="ltr">Ctrl+Shift+L</kbd>
+        </button>
+      )}
+    </div>
   );
 }

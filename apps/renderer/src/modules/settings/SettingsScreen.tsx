@@ -25,6 +25,7 @@ import { useToast } from '../../components/Toast';
 import { errorText } from '../../lib/errors';
 import { useBusy } from '../../lib/useBusy';
 import { savePharmacyName, usePharmacyName } from '../../lib/pharmacyName';
+import { OwnerLockSettings } from './OwnerLockSettings';
 
 export function SettingsScreen() {
   const [settings, setSettings] = useState<PharmacySettings | null>(null);
@@ -163,6 +164,8 @@ export function SettingsScreen() {
       {error && <div className="alert alert--error">{error}</div>}
 
       <PharmacyNameCard />
+
+      <OwnerLockSettings />
 
       <fieldset className="fieldset">
         <legend>{ar.settings.expirySection}</legend>

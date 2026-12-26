@@ -29,6 +29,18 @@ describe('audit trail', () => {
     expect(listAudit(db)[0]!.entityId).toBe(42);
   });
 
+  it('never writes an owner PIN to the audit log, and never audits a PIN check', () => {
+    auditRequest(db, { kind: 'ownerLock.setPin', newPin: '4826', currentPin: '1397' }, { pinSet: true, employeeMode: false });
+    auditRequest(db, { kind: 'ownerLock.setEmployeeMode', enabled: true, pin: '4826' }, { pinSet: true, employeeMode: true });
+    auditRequest(db, { kind: 'ownerLock.verify', pin: '4826' }, true);
+    const rows = listAudit(db);
+    expect(rows.map((r) => r.action).sort()).toEqual(['ownerLock.setEmployeeMode', 'ownerLock.setPin']);
+    for (const r of rows) {
+      expect(`${r.beforeJson ?? ''}${r.afterJson ?? ''}`).not.toMatch(/4826|1397/);
+    }
+    expect(rows.find((r) => r.action === 'ownerLock.setEmployeeMode')!.afterJson).toContain('"enabled":true');
+  });
+
   it('classifies reads and writes', () => {
     expect(isMutation('sales.checkout')).toBe(true);
     expect(isMutation('narcotics.fix')).toBe(true);

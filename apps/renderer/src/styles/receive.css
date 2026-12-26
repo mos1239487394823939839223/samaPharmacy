@@ -1,0 +1,134 @@
+/* ---- Receive goods (فاتورة شراء) — essentials first ------------------- */
+
+/* Small dialogs: quick supplier, receive confirm, discard confirm. */
+.rcv-dialog {
+  inline-size: min(440px, 100%);
+}
+.rcv-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-block-start: var(--space-2, 8px);
+}
+.rcv-dialog__actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* The receive-confirm summary: label on one side, value on the other. */
+.rcv-summary {
+  margin: 0;
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg, 10px);
+  background: var(--bg-app);
+}
+.rcv-summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  font-size: 0.95rem;
+}
+.rcv-summary > div + div {
+  border-block-start: 1px solid var(--border-default);
+}
+.rcv-summary dt {
+  color: var(--text-secondary);
+}
+.rcv-summary dd {
+  margin: 0;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.rcv-summary__total dd {
+  font-size: 1.15rem;
+  color: var(--primary-700);
+}
+.rcv-dialog__body {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+
+/* «تفاصيل أكتر» — a quiet text button that still shows a focus ring. */
+.rcv-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: none;
+  background: none;
+  padding: 0.25rem 0.4rem;
+  border-radius: var(--radius-md, 8px);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--primary-700);
+  cursor: pointer;
+}
+.rcv-more:hover {
+  background: var(--primary-50);
+}
+.rcv-more:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+.rcv-more__hint {
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+/* The toggle sits in the essential fields' row, aligned with the inputs. */
+.rcv-more--line {
+  align-self: end;
+  justify-self: start;
+  block-size: 2.5rem;
+}
+
+/* Extra per-line fields (bonus, discount, tax, batch). */
+.rcv-extra {
+  margin-block-start: var(--space-2, 8px);
+  padding-block-start: var(--space-2, 8px);
+  border-block-start: 1px dashed var(--border-default);
+}
+
+/* Supplier search: "not found → add" line under the box. */
+.rcv-supplier-empty {
+  display: block;
+  margin-block-start: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+.rcv-payment {
+  display: flex;
+}
+.rcv-payment .segmented__btn {
+  flex: 1;
+  padding-block: 0.5rem;
+  font-size: 0.95rem;
+}
+
+.rcv-banner {
+  margin-block-end: var(--space-3, 12px);
+}
+
+/* Savebar: one big main action, the rest small. */
+.rcv-savebar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+.rcv-savebar__actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.rcv-receive {
+  font-size: 1.05rem;
+  padding-inline: 1.5rem;
+  min-block-size: 2.75rem;
+}

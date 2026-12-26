@@ -16,4 +16,5 @@ export * from './narcotics';
 export * from './insurance';
 export * from './printing';
 export * from './shortages';
+export * from './supplier-orders';
 export * from './valuation';

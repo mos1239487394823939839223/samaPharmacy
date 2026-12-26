@@ -27,6 +27,7 @@ import { NOW, TODAY } from '../time';
 import { applyUnitSalePrice, nextSequence } from './items';
 import { getSupplierBalance } from './suppliers';
 import { recordNarcoticMove } from './narcotics';
+import { markSupplierOrderReceived } from './supplier-orders';
 
 export interface PurchaseLineInput {
   lineNo: number;
@@ -60,6 +61,8 @@ export interface PurchaseInvoiceInput {
   extraDiscountAmt?: number;
   extraDiscountPct?: number;
   notes?: string | null;
+  /** The supplier order this invoice receives (see linkOrderToInvoice). */
+  supplierOrderId?: number | null;
   lines: PurchaseLineInput[];
 }
 
@@ -268,6 +271,7 @@ export function createPurchaseInvoice(db: Db, input: PurchaseInvoiceInput, userI
       );
 
     const invoiceId = Number(result.lastInsertRowid);
+    if (data.supplierOrderId != null) linkOrderToInvoice(db, data.supplierOrderId, invoiceId);
 
     const insertLine = db.prepare(
       `INSERT INTO purchase_invoice_lines (
@@ -464,9 +468,32 @@ export function confirmPurchaseInvoice(db: Db, invoiceId: number, userId = 1): v
       paid,
       invoiceId
     );
+
+    // The order this invoice receives (linked when it was saved) is received
+    // now, in the same transaction — whether confirmed from the form or later
+    // from the list as a draft.
+    const order = db
+      .prepare(`SELECT id FROM supplier_orders WHERE purchase_invoice_id = ? AND status IN ('draft', 'sent')`)
+      .get(invoiceId) as { id: number } | undefined;
+    if (order) markSupplierOrderReceived(db, order.id, invoiceId);
   });
 
   run();
+}
+
+/**
+ * Links a still-open supplier order to the invoice that receives it. The last
+ * invoice saved for an order wins (an earlier abandoned draft is unlinked).
+ */
+function linkOrderToInvoice(db: Db, orderId: number, invoiceId: number): void {
+  const order = db.prepare('SELECT status, serial FROM supplier_orders WHERE id = ?').get(orderId) as
+    | { status: string; serial: number }
+    | undefined;
+  if (!order) throw new DomainError('supplierOrder.notFound', `Supplier order ${orderId} not found`, { id: orderId });
+  if (order.status !== 'draft' && order.status !== 'sent') {
+    throw new DomainError('supplierOrder.closed', `Supplier order ${orderId} is ${order.status}`, { status: order.status });
+  }
+  db.prepare(`UPDATE supplier_orders SET purchase_invoice_id = ?, updated_at = ${NOW} WHERE id = ?`).run(invoiceId, orderId);
 }
 
 export function voidPurchaseInvoice(db: Db, invoiceId: number): void {
@@ -475,5 +502,12 @@ export function voidPurchaseInvoice(db: Db, invoiceId: number): void {
   if (invoice.status === 'confirmed') {
     throw new DomainError('purchase.voidConfirmed', 'Confirmed invoices cannot be voided directly — use a purchase return');
   }
-  db.prepare("UPDATE purchase_invoices SET status = 'voided' WHERE id = ?").run(invoiceId);
+  db.transaction(() => {
+    db.prepare("UPDATE purchase_invoices SET status = 'voided' WHERE id = ?").run(invoiceId);
+    // A voided draft no longer receives its order: free it for the next invoice.
+    db.prepare(
+      `UPDATE supplier_orders SET purchase_invoice_id = NULL, updated_at = ${NOW}
+       WHERE purchase_invoice_id = ? AND status IN ('draft', 'sent')`
+    ).run(invoiceId);
+  })();
 }

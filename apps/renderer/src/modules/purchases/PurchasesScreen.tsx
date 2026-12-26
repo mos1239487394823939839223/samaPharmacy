@@ -11,8 +11,13 @@ import { PurchaseForm } from './PurchaseForm';
 import { EmptyState, TableSkeleton } from '../../components/EmptyState';
 import { errorText } from '../../lib/errors';
 import { useToast } from '../../components/Toast';
+import { hasPurchasePrefill, PURCHASE_PREFILL_EVENT } from '../../lib/purchasePrefill';
 
-type Mode = { view: 'list' } | { view: 'form' };
+/** `key` remounts the form, so a fresh prefill always lands in a new invoice. */
+type Mode = { view: 'list' } | { view: 'form'; key: number };
+
+let formSeq = 1;
+const openForm = (): Mode => ({ view: 'form', key: formSeq++ });
 
 const STATUS_LABEL: Record<string, string> = {
   draft: ar.purchases.statusDraft,
@@ -29,7 +34,8 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 export function PurchasesScreen() {
-  const [mode, setMode] = useState<Mode>({ view: 'list' });
+  // A supplier order handed over a prefill before this screen mounted: open it straight away.
+  const [mode, setMode] = useState<Mode>(() => (hasPurchasePrefill() ? openForm() : { view: 'list' }));
   const [rows, setRows] = useState<PurchaseInvoiceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -94,9 +100,19 @@ export function PurchasesScreen() {
     if (mode.view === 'list') void load();
   }, [mode.view]);
 
+  // …and when one arrives while this screen is already open (it stays
+  // mounted as a hidden page in the workspace).
+  useEffect(() => {
+    const onPrefill = () => {
+      if (hasPurchasePrefill()) setMode(openForm());
+    };
+    window.addEventListener(PURCHASE_PREFILL_EVENT, onPrefill);
+    return () => window.removeEventListener(PURCHASE_PREFILL_EVENT, onPrefill);
+  }, []);
+
   if (mode.view === 'form') {
     return (
-      <PurchaseForm onSaved={() => setMode({ view: 'list' })} onCancel={() => setMode({ view: 'list' })} />
+      <PurchaseForm key={mode.key} onSaved={() => setMode({ view: 'list' })} onCancel={() => setMode({ view: 'list' })} />
     );
   }
 
@@ -109,8 +125,8 @@ export function PurchasesScreen() {
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
-        <button type="button" className="btn btn--primary" onClick={() => setMode({ view: 'form' })}>
-          {ar.purchases.add}
+        <button type="button" className="btn btn--primary" onClick={() => setMode(openForm())}>
+          {ar.receive.newInvoice}
         </button>
       </div>
 
@@ -123,8 +139,8 @@ export function PurchasesScreen() {
           title={ar.purchases.empty}
           hint={ar.emptyHints.purchases}
           action={
-            <button type="button" className="btn btn--primary btn--sm" onClick={() => setMode({ view: 'form' })}>
-              {ar.purchases.add}
+            <button type="button" className="btn btn--primary btn--sm" onClick={() => setMode(openForm())}>
+              {ar.receive.newInvoice}
             </button>
           }
         />
@@ -172,7 +188,7 @@ export function PurchasesScreen() {
                         disabled={busyId === r.id}
                         onClick={() => void act(r, 'confirm')}
                       >
-                        {ar.purchases.confirm}
+                        {ar.receive.receive}
                       </button>
                       <button
                         type="button"

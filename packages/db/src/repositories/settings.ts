@@ -11,6 +11,7 @@
  * introduces new behavior.
  */
 
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DomainError } from '@pharmacy/core';
 import type { Db } from '../connection';
 import { NOW } from '../time';
@@ -27,6 +28,8 @@ const KEYS = {
   backupIntervalHours: 'backup.intervalHours',
   pharmacy: 'pharmacy.profile',
   printer: 'printer.config',
+  ownerPinHash: 'security.ownerPinHash',
+  employeeMode: 'security.employeeMode',
 } as const;
 
 /** Receipt header/footer (spec M11 settings). */
@@ -252,4 +255,73 @@ export function updateSettings(db: Db, input: PharmacySettingsPatch): PharmacySe
   if (input.pharmacy) setRaw(db, KEYS.pharmacy, JSON.stringify({ ...getPharmacyProfile(db), ...input.pharmacy }));
   if (input.printer) setRaw(db, KEYS.printer, JSON.stringify({ ...getPrinterSettings(db), ...input.printer }));
   return getSettings(db);
+}
+
+// ---------------------------------------------------------------------------
+// Owner PIN + employee mode
+//
+// The PIN is stored only as a salted scrypt hash ("scrypt$<salt hex>$<hash hex>").
+// None of these values are part of PharmacySettings, so settings.get (and the
+// audit log's before/after of settings.update) never carry the hash.
+// ---------------------------------------------------------------------------
+
+export interface OwnerLockStatus {
+  pinSet: boolean;
+  employeeMode: boolean;
+}
+
+const PIN_RE = /^\d{4,8}$/;
+const SCRYPT_KEYLEN = 32;
+
+function hashPin(pin: string): string {
+  const salt = randomBytes(16);
+  const hash = scryptSync(pin, salt, SCRYPT_KEYLEN);
+  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+
+function pinMatches(pin: string, stored: string): boolean {
+  const [scheme, saltHex, hashHex] = stored.split('$');
+  if (scheme !== 'scrypt' || !saltHex || !hashHex) return false;
+  const expected = Buffer.from(hashHex, 'hex');
+  const actual = scryptSync(pin, Buffer.from(saltHex, 'hex'), expected.length);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function assertPinFormat(pin: unknown): asserts pin is string {
+  if (typeof pin !== 'string' || !PIN_RE.test(pin)) {
+    throw new DomainError('ownerPin.format', 'The owner PIN must be 4 to 8 digits');
+  }
+}
+
+export function getOwnerLockStatus(db: Db): OwnerLockStatus {
+  const pinSet = Boolean(getRaw(db, KEYS.ownerPinHash));
+  // Employee mode without a PIN would be a lock with no key — treat it as off.
+  return { pinSet, employeeMode: pinSet && getRaw(db, KEYS.employeeMode) === '1' };
+}
+
+/** True when `pin` is the owner PIN. False when no PIN has been set. */
+export function verifyOwnerPin(db: Db, pin: string): boolean {
+  if (typeof pin !== 'string' || !PIN_RE.test(pin)) return false;
+  const stored = getRaw(db, KEYS.ownerPinHash);
+  return stored ? pinMatches(pin, stored) : false;
+}
+
+/** Set the owner PIN, or change it — changing requires the current PIN. */
+export function setOwnerPin(db: Db, newPin: string, currentPin?: string): OwnerLockStatus {
+  assertPinFormat(newPin);
+  if (getRaw(db, KEYS.ownerPinHash) && !verifyOwnerPin(db, currentPin ?? '')) {
+    throw new DomainError('ownerPin.wrong', 'The current owner PIN is wrong');
+  }
+  setRaw(db, KEYS.ownerPinHash, hashPin(newPin));
+  return getOwnerLockStatus(db);
+}
+
+/** Turn employee mode on or off. Needs a PIN to exist, and the right one. */
+export function setEmployeeMode(db: Db, enabled: boolean, pin: string): OwnerLockStatus {
+  if (!getRaw(db, KEYS.ownerPinHash)) {
+    throw new DomainError('ownerPin.notSet', 'Set an owner PIN before turning on employee mode');
+  }
+  if (!verifyOwnerPin(db, pin)) throw new DomainError('ownerPin.wrong', 'The owner PIN is wrong');
+  setRaw(db, KEYS.employeeMode, enabled ? '1' : '0');
+  return getOwnerLockStatus(db);
 }

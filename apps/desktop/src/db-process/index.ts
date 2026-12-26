@@ -48,6 +48,14 @@ import {
   addShortage,
   updateShortage,
   setShortageStatus,
+  listOrderSuggestions,
+  listSupplierOrders,
+  getSupplierOrder,
+  createSupplierOrder,
+  updateSupplierOrder,
+  markSupplierOrderSent,
+  cancelSupplierOrder,
+  markSupplierOrderReceived,
   planImport,
   updateImportedItems,
   bulkInsertItems,
@@ -121,6 +129,10 @@ import {
   getSalesReportInvoices,
   getSettings,
   updateSettings,
+  getOwnerLockStatus,
+  setOwnerPin,
+  verifyOwnerPin,
+  setEmployeeMode,
   listAudit,
   listNarcoticsRegister,
   narcoticsReconciliation,
@@ -177,6 +189,8 @@ import {
   openingStockSchema,
   shortageUpdateSchema,
   shortageStatusSchema,
+  supplierOrderInputSchema,
+  supplierOrderScopeSchema,
   claimSettlementSchema,
 } from '@pharmacy/shared';
 import type {
@@ -813,6 +827,35 @@ function dispatch(envelope: DbRequestEnvelope): DbResponseEnvelope {
         setShortageStatus(requireDb(), req.id, shortageStatusSchema.parse(req.status));
         return ok(undefined);
 
+      // ---------------- طلبيات الموردين ----------------
+      case 'supplierOrders.suggestions':
+        return ok(listOrderSuggestions(requireDb()));
+
+      case 'supplierOrders.list':
+        return ok(listSupplierOrders(requireDb(), supplierOrderScopeSchema.parse(req.scope ?? 'all')));
+
+      case 'supplierOrders.get':
+        return ok(getSupplierOrder(requireDb(), idSchema.parse(req.id)) ?? null);
+
+      case 'supplierOrders.create':
+        return ok(createSupplierOrder(requireDb(), supplierOrderInputSchema.parse(req.input)));
+
+      case 'supplierOrders.update':
+        updateSupplierOrder(requireDb(), idSchema.parse(req.id), supplierOrderInputSchema.parse(req.input));
+        return ok(undefined);
+
+      case 'supplierOrders.markSent':
+        markSupplierOrderSent(requireDb(), idSchema.parse(req.id));
+        return ok(undefined);
+
+      case 'supplierOrders.cancel':
+        cancelSupplierOrder(requireDb(), idSchema.parse(req.id));
+        return ok(undefined);
+
+      case 'supplierOrders.markReceived':
+        markSupplierOrderReceived(requireDb(), idSchema.parse(req.id), idSchema.parse(req.purchaseInvoiceId));
+        return ok(undefined);
+
       case 'items.export':
         return ok(exportItemsSheet(requireDb()));
 
@@ -875,6 +918,19 @@ function dispatch(envelope: DbRequestEnvelope): DbResponseEnvelope {
         if (req.input.backup?.intervalHours !== undefined) scheduleBackups();
         return ok(updated);
       }
+
+      case 'ownerLock.status':
+        return ok(getOwnerLockStatus(requireDb()));
+
+      case 'ownerLock.setPin':
+        // Format errors come back from the repository with their own code (ownerPin.format).
+        return ok(setOwnerPin(requireDb(), z.string().max(16).parse(req.newPin), z.string().max(16).optional().parse(req.currentPin)));
+
+      case 'ownerLock.verify':
+        return ok(verifyOwnerPin(requireDb(), z.string().max(16).parse(req.pin)));
+
+      case 'ownerLock.setEmployeeMode':
+        return ok(setEmployeeMode(requireDb(), z.boolean().parse(req.enabled), z.string().max(16).parse(req.pin)));
 
       case 'backup.status':
         return ok(backupStatus());

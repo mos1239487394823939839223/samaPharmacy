@@ -6,7 +6,7 @@
  */
 
 import { app, BrowserWindow, Menu, ipcMain, session, dialog } from 'electron';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -48,6 +48,64 @@ function logLine(line: string): void {
   } catch {
     // Logging must never take the app down.
   }
+}
+
+// ---- Screen zoom ---------------------------------------------------------
+// Staff who find the text small press Ctrl + / Ctrl − (main keyboard or
+// numpad) and Ctrl 0 to reset; Ctrl + mouse wheel does the same. The choice
+// is kept in userData/display.json so the till opens at the same size
+// tomorrow. Print windows are separate webContents and are not affected.
+
+const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6] as const;
+const DEFAULT_ZOOM = 1;
+
+/** Physical key codes (never `input.key` — Arabic layout changes the key). */
+const ZOOM_KEYS: Record<string, 1 | -1 | 0> = {
+  Equal: 1,
+  NumpadAdd: 1,
+  Minus: -1,
+  NumpadSubtract: -1,
+  Digit0: 0,
+  Numpad0: 0,
+};
+
+function displaySettingsFile(): string {
+  return path.join(app.getPath('userData'), 'display.json');
+}
+
+/** Nearest allowed step, so a hand-edited or stale file can't produce 137%. */
+function snapZoom(factor: number): number {
+  return ZOOM_STEPS.reduce((best, step) => (Math.abs(step - factor) < Math.abs(best - factor) ? step : best), DEFAULT_ZOOM);
+}
+
+function loadZoom(): number {
+  try {
+    const saved = JSON.parse(readFileSync(displaySettingsFile(), 'utf8')) as { zoomFactor?: unknown };
+    return typeof saved.zoomFactor === 'number' && Number.isFinite(saved.zoomFactor) ? snapZoom(saved.zoomFactor) : DEFAULT_ZOOM;
+  } catch {
+    return DEFAULT_ZOOM; // first run, or an unreadable file
+  }
+}
+
+function saveZoom(factor: number): void {
+  try {
+    writeFileSync(displaySettingsFile(), JSON.stringify({ zoomFactor: factor }), 'utf8');
+  } catch (err) {
+    logLine(`zoom save failed: ${(err as Error).message}`);
+  }
+}
+
+let zoomFactor = DEFAULT_ZOOM;
+
+/** Move `direction` steps (1 in, -1 out) or reset (0), then persist. */
+function stepZoom(win: BrowserWindow, direction: 1 | -1 | 0): void {
+  const index = ZOOM_STEPS.indexOf(snapZoom(zoomFactor) as (typeof ZOOM_STEPS)[number]);
+  const next =
+    direction === 0 ? DEFAULT_ZOOM : (ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, Math.max(0, index + direction))] ?? DEFAULT_ZOOM);
+  if (next === zoomFactor) return;
+  zoomFactor = next;
+  win.webContents.setZoomFactor(next);
+  saveZoom(next);
 }
 
 // One instance only: two copies would run two database processes on the
@@ -96,6 +154,7 @@ function setResponseCsp(): void {
 }
 
 function createWindow(): void {
+  zoomFactor = loadZoom();
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -108,10 +167,29 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // First paint already at the saved size — no jump after load.
+      zoomFactor,
     },
   });
 
   mainWindow.on('ready-to-show', () => mainWindow?.show());
+
+  // Re-apply on every load: a reload (crash recovery, backup restore) must
+  // keep the size the user chose.
+  mainWindow.webContents.on('did-finish-load', () => mainWindow?.webContents.setZoomFactor(zoomFactor));
+  // The default menu (and its zoom accelerators) is cleared, so the keys are
+  // handled here, before the page sees them. No app shortcut uses
+  // Ctrl + = / - / 0, and the barcode scanner never sends Ctrl.
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
+    const direction = ZOOM_KEYS[input.code];
+    if (direction === undefined || !mainWindow) return;
+    event.preventDefault();
+    stepZoom(mainWindow, direction);
+  });
+  mainWindow.webContents.on('zoom-changed', (_event, zoomDirection) => {
+    if (mainWindow) stepZoom(mainWindow, zoomDirection === 'in' ? 1 : -1);
+  });
 
   // The app never navigates away from its own page or opens new windows.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

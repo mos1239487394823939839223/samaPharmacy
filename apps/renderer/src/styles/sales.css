@@ -1,0 +1,205 @@
+/*
+ * The till (SalesScreen). Scoped under .sales so it never leaks into other
+ * screens, and loaded after styles.css so these win over the .pos2 defaults.
+ * Logical properties only (RTL).
+ */
+
+/* ---- Key badges on the controls themselves -------------------------- */
+.sales .sales__key {
+  display: inline-block;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.4;
+  padding: 0 0.4rem;
+  border: 1px solid var(--border-strong);
+  border-block-end-width: 2px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  unicode-bidi: isolate;
+  flex-shrink: 0;
+}
+.sales .btn:disabled .sales__key {
+  opacity: 0.6;
+}
+.sales .sales__search-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 0.78rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sales .sales__label-key {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.sales .sales__tools {
+  margin-block-start: 0;
+  align-items: center;
+}
+.sales .sales__tools .btn,
+.sales .pos2__secondary .btn {
+  gap: var(--space-2);
+}
+
+/* ---- Search: the one place to look ---------------------------------- */
+.sales .pos__search {
+  font-size: 1.25rem;
+  block-size: 3.5rem;
+}
+
+/* ---- Sale done: big, green, gone after a few seconds ---------------- */
+.sales .sales__done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6);
+  border-radius: var(--radius-xl);
+  border: 2px solid var(--success-500);
+  background: var(--success-50);
+  color: var(--success-700, #067647);
+  animation: sales-done-in var(--duration-slow) var(--ease);
+}
+.sales .sales__done-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.sales .sales__done-title {
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.sales .sales__done-meta {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+.sales .sales__done-next {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+.sales .sales__done-change {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-size: 1rem;
+  font-weight: 600;
+}
+.sales .sales__done-change b {
+  font-size: 2.4rem;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.sales .sales__done-change small {
+  font-size: 1rem;
+  font-weight: 600;
+}
+@keyframes sales-done-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sales .sales__done {
+    animation: none;
+  }
+}
+
+/* ---- Empty cart: the instruction, large ----------------------------- */
+.sales .sales__empty .empty-state {
+  padding-block: var(--space-16);
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+}
+.sales .sales__empty .empty-state__title {
+  font-size: 1.35rem;
+  line-height: 1.6;
+}
+.sales .sales__empty .empty-state__hint {
+  font-size: 1rem;
+  max-inline-size: 30rem;
+}
+
+/* ---- Cart lines: fewer, bigger things ------------------------------- */
+.sales .pos2__cart td {
+  vertical-align: middle;
+}
+/* styles.css sizes column 7 (old "available"); columns move when the
+   discount is hidden, so size by class instead. */
+.sales .pos2__cart td:nth-child(7) {
+  min-inline-size: 0;
+}
+.sales .pos2__cart .sales__col-avail {
+  min-inline-size: 5rem;
+  white-space: normal;
+}
+.sales .sales__item-name {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.sales .pos2__cart input.sales__qty {
+  inline-size: 5rem;
+  min-inline-size: 5rem;
+  max-inline-size: none;
+  block-size: 2.75rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+  text-align: center;
+}
+.sales .pos2__cart select.field {
+  block-size: 2.75rem;
+  font-size: 1rem;
+}
+.sales .sales__price {
+  font-variant-numeric: tabular-nums;
+}
+.sales .sales__line-total {
+  font-size: 1.1rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Owner tools under the name: faint until the row is pointed at or the
+   cursor is in it. opacity, not visibility, so Tab still reaches them. */
+.sales .sales__line-links {
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+.sales .sales__line:hover .sales__line-links,
+.sales .sales__line:focus-within .sales__line-links {
+  opacity: 1;
+}
+
+/* ---- Total: the number the customer asks for ------------------------ */
+.sales .sales__total-value {
+  font-size: 3rem;
+}
+.sales .pos2__total-label {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.sales .pos2__pay {
+  block-size: 3.5rem;
+  font-size: 1.15rem;
+}

@@ -36,6 +36,9 @@ export const purchaseInvoiceInputSchema = z.object({
   extraDiscountAmt: z.number().int().nonnegative().optional(),
   extraDiscountPct: z.number().min(0).max(100).optional(),
   notes: z.string().max(1000).nullable().optional(),
+  /** The supplier order (طلبية) this invoice receives. Linked on save; the
+      order is marked received when the invoice is confirmed, wherever from. */
+  supplierOrderId: z.number().int().positive().nullable().optional(),
   lines: z.array(purchaseLineInputSchema).min(1).max(1000),
 });
 export type PurchaseInvoiceInput = z.infer<typeof purchaseInvoiceInputSchema>;

@@ -13,6 +13,9 @@ import {
   type DbRequest,
   type ImportPreview,
   type ShortageRow,
+  type SupplierOrderDetail,
+  type SupplierOrderRow,
+  type SupplierOrderSuggestion,
   type Valuation,
   type ImportProgressEvent,
   type ImportResult,
@@ -71,6 +74,7 @@ import {
   type SalesReportInvoiceRow,
   type SalesTrendPoint,
   type PharmacySettings,
+  type OwnerLockStatus,
   type PharmacySettingsInput,
 } from '@pharmacy/shared';
 
@@ -116,6 +120,18 @@ const api: RendererApi = {
     add: (input) => send<number>({ kind: 'shortages.add', input }),
     update: (id, input) => send<void>({ kind: 'shortages.update', id, input }),
     setStatus: (id, status) => send<void>({ kind: 'shortages.setStatus', id, status }),
+  },
+
+  supplierOrders: {
+    suggestions: () => send<SupplierOrderSuggestion[]>({ kind: 'supplierOrders.suggestions' }),
+    list: (scope) => send<SupplierOrderRow[]>({ kind: 'supplierOrders.list', scope }),
+    get: (id) => send<SupplierOrderDetail | null>({ kind: 'supplierOrders.get', id }),
+    create: (input) => send<number>({ kind: 'supplierOrders.create', input }),
+    update: (id, input) => send<void>({ kind: 'supplierOrders.update', id, input }),
+    markSent: (id) => send<void>({ kind: 'supplierOrders.markSent', id }),
+    cancel: (id) => send<void>({ kind: 'supplierOrders.cancel', id }),
+    markReceived: (orderId, purchaseInvoiceId) =>
+      send<void>({ kind: 'supplierOrders.markReceived', id: orderId, purchaseInvoiceId }),
   },
 
   import: {
@@ -273,6 +289,13 @@ const api: RendererApi = {
   settings: {
     get: () => send<PharmacySettings>({ kind: 'settings.get' }),
     update: (input) => send<PharmacySettings>({ kind: 'settings.update', input }),
+  },
+
+  ownerLock: {
+    status: () => send<OwnerLockStatus>({ kind: 'ownerLock.status' }),
+    setPin: (newPin, currentPin) => send<OwnerLockStatus>({ kind: 'ownerLock.setPin', newPin, currentPin }),
+    verify: (pin) => send<boolean>({ kind: 'ownerLock.verify', pin }),
+    setEmployeeMode: (enabled, pin) => send<OwnerLockStatus>({ kind: 'ownerLock.setEmployeeMode', enabled, pin }),
   },
 
   backup: {
